@@ -1,0 +1,35 @@
+meta:
+  name: Relay Run
+  version: "0.1.0"
+
+window:
+  width: 640
+  height: 384
+  title: Relay Run | Arrows / A D to move, Space to jump, R to restart
+  vsync: true
+
+virtual_resolution:
+  width: 320
+  height: 192
+
+input:
+  actions:
+    left:
+      keys: ["Left", "A"]
+      gamepad_buttons: ["DPadLeft"]
+      gamepad_axes: ["LeftStickLeft"]
+    right:
+      keys: ["Right", "D"]
+      gamepad_buttons: ["DPadRight"]
+      gamepad_axes: ["LeftStickRight"]
+    jump:
+      keys: ["Space"]
+      gamepad_buttons: ["South"]
+    restart:
+      keys: ["R"]
+      gamepad_buttons: ["Select"]
+
+debug:
+  vdp:
+    enabled: true
+    port: 9235

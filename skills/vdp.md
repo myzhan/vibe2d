@@ -67,6 +67,17 @@ vibe rpc game.setState '{"state": "playing"}'
 vibe new my-game
 ```
 
+### Run a Regression Scenario
+
+```bash
+vibe scenario run examples/flappy-bird/tests/flap-and-score.yaml
+```
+
+Run from the game's Cargo workspace with the configured VDP port free. The
+scenario starts a fresh desktop process, applies setup RPCs, and advances fixed
+frames with scheduled inputs and JSON Pointer assertions. Failed assertions
+report the frame, actual value, and screenshot path. See [scenario format](../docs/vdp.md#vibe-scenario-run).
+
 ## VDP Protocol Reference
 
 VDP uses WebSocket + JSON-RPC 2.0 on `ws://127.0.0.1:9229`.
@@ -145,6 +156,7 @@ Gamepad (`pad` defaults to 0):
 | Method | Params | Description |
 |--------|--------|-------------|
 | `game.setScore` | `{"score": int}` | Set current score |
+| `game.setPipes` | `{"pipes": [{"x": float, "gap_y": float}]}` | Replace current pipes with unscored pipes at fixed coordinates |
 | `game.setState` | `{"state": string}` | Set game state (idle/countdown/playing/dead) |
 
 ## Implementing VDP in Your Game

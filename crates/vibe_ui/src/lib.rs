@@ -6,7 +6,7 @@ mod state;
 mod style;
 mod vdp;
 
-pub use context::{UiContext, UiOutput};
+pub use context::{MenuActions, UiContext, UiOutput};
 pub use id::WidgetId;
 pub use layout::{Anchor, LayoutDirection};
 pub use response::{Response, ScrollListResponse, TextInputResponse};
@@ -209,6 +209,7 @@ mod tests {
                 text: "Retry".to_string(),
                 hovered: true,
                 pressed: false,
+                focused: true,
             },
         };
         let json = serde_json::to_value(&snapshot).unwrap();
@@ -216,5 +217,6 @@ mod tests {
         assert_eq!(json["properties"]["text"], "Retry");
         assert_eq!(json["properties"]["hovered"], true);
         assert_eq!(json["properties"]["pressed"], false);
+        assert_eq!(json["properties"]["focused"], true);
     }
 }

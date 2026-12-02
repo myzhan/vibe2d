@@ -68,7 +68,7 @@
         vibe_aoi
 ```
 
-`vibe_physics` 未来实现时，应**直接复用 `vibe_aoi` 做 broadphase + 几何判定**，自己只负责 narrowphase 接触信息和动力学积分。**绝不允许** physics 自己再写一套 grid。
+`vibe_physics::CollisionWorld` 用 `AoiWorld::query_aabb` 粗筛扫掠范围内的静态障碍物，再按运动方向计算首次接触。重力和速度积分由游戏控制。
 
 ### 一句话区分
 
@@ -626,5 +626,4 @@ fn on_lod_toggle(world: &mut AoiWorld, ...) {
 - **Hash Grid 后端**：当世界变得无界且实体稀疏时（如 Minecraft chunk 索引）
 - **`Layer` / `mask` 系统**：让查询能区分「玩家 vs 敌人 vs 道具」（参考 Unity 的 LayerMask）
 - **大物体专用层**：差异巨大的实体大小可以分层（小实体走 grid、大实体走单独列表）
-- **`vibe_physics` 复用**：当 physics 真正实现时，让它依赖 `vibe_aoi` 做 broadphase
 - **引擎级集成**：如果证明价值足够大，把 AoiWorld 升格成 `Context.aoi`，提供引擎级的 VDP 内省和调试器可视化

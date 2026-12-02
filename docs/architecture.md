@@ -19,11 +19,13 @@ vibe2d/
 │   ├── vibe_asset/      (118 行)      # 资源管理：纹理/字体加载与缓存
 │   ├── vibe_audio/       (85 行)      # 音频引擎：rodio WAV 播放
 │   ├── vibe_debug/      (206 行)      # VDP 服务：WebSocket + JSON-RPC 2.0
-│   └── vibe_physics/      (1 行)      # 物理系统（占位）
+│   ├── vibe_aoi/                     # 空间查询与 broadphase
+│   └── vibe_physics/                 # AABB 运动学碰撞
 ├── tools/
 │   └── vibe-cli/                      # CLI 工具：inspect、rpc、screenshot
 ├── examples/
-│   └── flappy-bird/                   # 完整 Flappy Bird 示例（~488 行）
+│   ├── flappy-bird/                   # 完整 Flappy Bird 示例（~488 行）
+│   └── platformer/                   # Relay Run 平台跳跃示例
 ├── docs/                              # 文档
 └── skills/
     └── vdp.md                         # LLM skill 文档
@@ -53,6 +55,9 @@ vibe2d/
 | vibe_asset | vibe_render | 资源加载与缓存 |
 | vibe_audio | rodio | 音效播放 |
 | vibe_debug | tokio, tokio-tungstenite | VDP WebSocket 服务 |
+| vibe_physics | vibe_aoi, glam | 可选的静态障碍物碰撞与运动学位移求解 |
+
+游戏可以用 `vibe2d::tilemap::TileMap` 保存地块渲染数据。绘制时按当前相机和虚拟分辨率裁剪格子，再提交到已有 sprite batch。需要碰撞的游戏独立持有 `vibe_physics::CollisionWorld`，并在建关时注册物理表面。两个模块共享虚拟坐标约定，碰撞索引由 `vibe_aoi` 提供。
 
 ## 关键外部依赖
 
@@ -257,6 +262,12 @@ fontdue 光栅化 ASCII 字符集 → 打包到 512×N RGBA 纹理 → 上传 GP
 ```
 
 字体 atlas 作为普通纹理存入 AssetManager，文本绘制通过 sprite batch 管线完成，无额外开销。
+
+#### 离屏绘制与后处理
+
+每帧统一准备 sprite 顶点和 shader uniforms，再按登记顺序执行游戏显式提交的离屏 pass。
+主 pass 可直接绘制游戏和 UI，也可先将两者绘制到虚拟分辨率纹理，再由全屏 shader 输出。
+窗口和截图复用同一套主 pass 编码逻辑，并采样同一帧已经生成的离屏内容。
 
 #### 截图实现
 

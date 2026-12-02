@@ -112,6 +112,20 @@ async fn shader_demo_renders_custom_plasma_shader() {
         "expected a colourful frame (custom shader ran), chromatic={chromatic:.3}"
     );
 
+    let img = image::open(&path)
+        .expect("decode offscreen marker screenshot")
+        .to_rgb8();
+    let [r, g, b] = img.get_pixel(4, img.height() - 8).0;
+    assert!(
+        r < 4 && (168..=203).contains(&g) && b < 4,
+        "expected half-alpha red marker swapped to green in sRGB, got {r},{g},{b}"
+    );
+    assert_eq!(
+        img.get_pixel(12, img.height() - 8).0,
+        [0; 3],
+        "offscreen clipping and transparent compositing should preserve the black base",
+    );
+
     let _ = std::fs::remove_file(&path);
 }
 

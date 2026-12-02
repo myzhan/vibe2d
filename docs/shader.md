@@ -1,12 +1,11 @@
 # 自定义 Shader（片段着色器）
 
-Vibe2D 支持游戏级**自定义片段着色器**（Love2D pixel shader 风格）。本特性在
-`dev.shader` 分支实现。
+Vibe2D 支持为精灵和整帧画面编写自定义片段着色器，也可以将绘制内容写入可采样的离屏目标。
 
 设计目标是在**不破坏引擎三大约束**的前提下加入 shader：
 
 1. **sprite 批处理** —— 自定义 shader 只是多一个「断批 key」，顶点/索引缓冲与内置管线共用；
-2. **VDP 截图确定性** —— 主渲染 pass 与离屏截图 pass 走同一条 `execute_draw_commands`，uniform 在 `render()` 开头一次性写入；
+2. **VDP 截图** —— 窗口和截图复用已准备的离屏目标、绘制命令和本帧 uniform；
 3. **`DrawCommand` 是纯数据** —— 只新增一个 `shader_id` 字段，不引入闭包 / GPU 句柄。
 
 ---
@@ -47,6 +46,40 @@ screen.clear_shader();                  // 切回内置管线，之后的绘制�
 
 `on_shader(shader, |screen| { ... })` 可把一段绘制包进某个 shader 并自动复位。
 
+## 离屏目标与整帧后处理
+
+在 `Game::new` 里创建可复用的目标，把句柄存进游戏状态。
+
+```rust
+let minimap = renderer.create_render_target("minimap", 160, 90)?;
+```
+
+在 `Game::draw` 里记录离屏 pass，再把目标画到场景中。
+
+```rust
+screen.on_render_target(&self.minimap, Color::BLACK, |target| {
+    target.draw_sprite(self.map_texture, 0.0, 0.0, target.virtual_width, target.virtual_height);
+})?;
+screen.draw_render_target(&self.minimap, [480.0, 0.0, 160.0, 90.0])?;
+```
+
+离屏 pass 按记录顺序执行，随后绘制主场景。每次进入离屏 pass 都使用全新的绘制状态，
+坐标范围为游戏的虚拟分辨率，目标尺寸决定实际像素数。离屏 pass 必须依次记录。
+在一个 pass 中采样该 pass 正在写入的目标会返回错误。目标的内容保留到下次写入。
+透明目标按预乘 alpha 存储，内置精灵管线会处理合成，自定义 shader 直接接收存储值。
+
+要给包含 UI 的整帧画面加效果，可以在 `Game::draw` 中选择一个自定义 shader。
+
+```rust
+screen.set_postprocess_shader(self.crt_shader)?;
+```
+
+该选择每帧重置，也可以传入 `ShaderId::DEFAULT` 清除本帧的选择。
+`t_texture` / `t_sampler` 在这个 pass 中指向虚拟分辨率的完整场景，
+片段函数直接写入目标像素。用 `in.tex_coords` 和 `textureDimensions(t_texture)`
+计算效果，以便窗口尺寸与 VDP 截图尺寸不同时保持相同的纹理坐标逻辑。
+示例中的 `?` 可用于游戏自己的绘制辅助函数，`Game::draw` 本身返回 `()`。
+
 ---
 
 ## 运行时契约
@@ -72,7 +105,7 @@ struct ShaderUniforms {
 };
 ```
 
-- **`time` 无需游戏干预** —— `Renderer::render()` 每帧用 `Instant::elapsed()` 统一写入
+- **`time` 无需游戏干预** —— 渲染器准备帧时用 `Instant::elapsed()` 统一写入
   所有自定义 shader 的 uniform buffer。
 - **`params` / `params2`** 是游戏侧传参通道，用 `ShaderUniforms::new().with_params([f32;4]).with_params2([f32;4])`
   设置，再通过 `Screen::set_shader_uniforms(shader, uniforms)` 应用。当前只有这
@@ -112,8 +145,7 @@ Rust 端 `ShaderUniforms` 与 WGSL 内存布局（48 字节、`params`@16、`par
 
 - **仅片段着色器**：不支持自定义顶点阶段。
 - **固定 uniform 块**：只有 `time` + 两个 `vec4`，无任意命名 uniform / 纹理数组。
-- **无后处理 canvas**：不能把场景先渲到离屏 RT 再全屏过一遍 shader（需要
-  render-to-texture，尚未实现）。
+- **一个整帧后处理 pass**：更多效果可以通过用户创建的离屏目标分步合成。
 - **shader 生命周期 = Renderer 生命周期**：注册后不回收；适合启动时一次性编译。
 
 ---
@@ -125,7 +157,7 @@ Rust 端 `ShaderUniforms` 与 WGSL 内存布局（48 字节、`params`@16、`par
 - `crates/vibe_render/src/sprite.wgsl` —— 内置管线只剩的默认 `fs_main`
 - `crates/vibe_render/src/renderer.rs` —— `DrawCommand.shader_id`、`compute_batches`、`execute_draw_commands`
 - `crates/vibe2d/src/screen.rs` —— `set_shader` / `clear_shader` / `on_shader` / `set_shader_uniforms`
-- `examples/shader-demo/` —— 可运行示例（等离子背景 + ripple 弹跳球 + 内置 HUD）及其 VDP 端到端测试 `tests/vdp_shader.rs`
+- `examples/shader-demo/` —— 等离子背景、ripple 弹跳球、透明离屏标记和整帧通道交换，以及 VDP 截图测试 `tests/vdp_shader.rs`
 
 运行示例：
 

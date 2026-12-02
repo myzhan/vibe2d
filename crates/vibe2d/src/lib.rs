@@ -44,6 +44,7 @@ macro_rules! zone {
 tracy_client::register_demangler!();
 
 pub mod storage;
+pub mod tilemap;
 
 pub mod prelude {
     pub use crate::Color;
@@ -56,14 +57,18 @@ pub mod prelude {
     pub use crate::run_web;
     pub use crate::screen::Screen;
     pub use crate::storage::Storage;
+    pub use crate::tilemap::{Tile, TileLayer, TileMap};
     pub use glam::Vec2;
     pub use vibe_input::{
         AxisDir, AxisSpec, GamepadAxis, GamepadButton, GamepadId, InputState, RumbleRequest,
     };
-    pub use vibe_render::{Renderer, ShaderId, ShaderUniforms, TextureId};
+    pub use vibe_render::{
+        AnimationClip, AnimationFrame, AnimationPlayer, AnimationSet, Playback, RenderTarget,
+        Renderer, ShaderId, ShaderUniforms, TextureId,
+    };
     pub use vibe_ui::{
-        Anchor, ButtonStyle, LayoutDirection, PanelStyle, ScrollListStyle, Style, TextInputStyle,
-        UiColor, UiContext, UiOutput, WidgetId,
+        Anchor, ButtonStyle, LayoutDirection, MenuActions, PanelStyle, ScrollListStyle, Style,
+        TextInputStyle, UiColor, UiContext, UiOutput, WidgetId,
     };
 }
 

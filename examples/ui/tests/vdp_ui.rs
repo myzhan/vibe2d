@@ -11,7 +11,7 @@
 //!     cargo test -p ui-demo -- --ignored --test-threads=1
 
 use serde_json::json;
-use vibe_test::GameHarness;
+use vibe_test::{GameHarness, LaunchOptions};
 
 const GAME_PACKAGE: &str = "ui-demo";
 // Matches `examples/ui/game.yaml` -> debug.vdp.port.
@@ -22,6 +22,80 @@ fn widget_by_id<'a>(widgets: &'a [serde_json::Value], id: &str) -> Option<&'a se
     widgets
         .iter()
         .find(|w| w.get("id").and_then(|v| v.as_str()) == Some(id))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "spawns a real ui-demo game window; run with --ignored"]
+async fn menu_navigation_supports_keyboard_gamepad_and_text_focus() {
+    let mut h = GameHarness::launch_with(
+        LaunchOptions::new(GAME_PACKAGE, VDP_PORT)
+            .without_default_features()
+            .with_features(&["vdp"]),
+    )
+    .await
+    .expect("launch ui-demo");
+    h.pause().await.unwrap();
+    h.step_and_wait(1).await.unwrap();
+    assert_eq!(
+        h.find_widget("btn_click").await.unwrap().unwrap()["properties"]["focused"],
+        true
+    );
+
+    h.simulate_key_tap("Up").await.unwrap();
+    h.step_and_wait(1).await.unwrap();
+    assert_eq!(
+        h.find_widget("btn_reset").await.unwrap().unwrap()["properties"]["focused"],
+        true
+    );
+
+    h.simulate_gamepad_tap("DPadDown").await.unwrap();
+    h.step_and_wait(1).await.unwrap();
+    assert_eq!(
+        h.find_widget("btn_click").await.unwrap().unwrap()["properties"]["focused"],
+        true
+    );
+    h.simulate_gamepad_tap("South").await.unwrap();
+    h.step_and_wait(1).await.unwrap();
+    assert!(h.list_widgets().await.unwrap().iter().any(|widget| {
+        widget["widget_type"] == "label" && widget["properties"]["text"] == "Clicks: 1"
+    }));
+
+    h.call_ok("ui.setFocus", json!({"id":"chat_input"}))
+        .await
+        .unwrap();
+    h.step_and_wait(1).await.unwrap();
+    h.simulate_key_tap("Enter").await.unwrap();
+    h.step_and_wait(1).await.unwrap();
+    assert!(h.list_widgets().await.unwrap().iter().any(|widget| {
+        widget["widget_type"] == "label" && widget["properties"]["text"] == "Clicks: 1"
+    }));
+    h.simulate_key_tap("Escape").await.unwrap();
+    h.step_and_wait(2).await.unwrap();
+    assert!(h.find_widget("btn_open").await.unwrap().is_none());
+
+    h.simulate_gamepad_tap("East").await.unwrap();
+    h.step_and_wait(2).await.unwrap();
+    assert_eq!(
+        h.find_widget("btn_open").await.unwrap().unwrap()["properties"]["focused"],
+        true
+    );
+    h.simulate_key_tap("Enter").await.unwrap();
+    h.step_and_wait(2).await.unwrap();
+    assert_eq!(
+        h.find_widget("btn_click").await.unwrap().unwrap()["properties"]["focused"],
+        true
+    );
+
+    let reset = h.find_widget("btn_reset").await.unwrap().unwrap();
+    let x = reset["rect"][0].as_f64().unwrap() as f32 + 4.0;
+    let y = reset["rect"][1].as_f64().unwrap() as f32 + 4.0;
+    h.simulate_mouse_move(x, y).await.unwrap();
+    h.simulate_mouse_click("Left").await.unwrap();
+    h.step_and_wait(2).await.unwrap();
+    assert_eq!(
+        h.find_widget("btn_reset").await.unwrap().unwrap()["properties"]["focused"],
+        true
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

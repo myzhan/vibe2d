@@ -1,18 +1,35 @@
 use std::cell::RefCell;
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use bytemuck::{Pod, Zeroable};
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 use wgpu::util::DeviceExt;
 
 use crate::shader::{ShaderId, ShaderRegistry};
-use crate::texture::Texture;
+use crate::texture::{RenderTarget, Texture, TextureId};
 
 /// Full WGSL source for the built-in sprite pipeline: the shared preamble
 /// (vertex stage + bindings) concatenated with the default fragment shader.
 const DEFAULT_SPRITE_SHADER: &str = concat!(
     include_str!("shader_common.wgsl"),
     include_str!("sprite.wgsl")
+);
+
+// Rendering onto a transparent attachment stores premultiplied RGB. Recover
+// straight RGB before passing that color to the regular sprite blend state.
+const TARGET_SPRITE_SHADER: &str = concat!(
+    include_str!("shader_common.wgsl"),
+    r#"
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let color = textureSample(t_texture, t_sampler, in.tex_coords);
+    return vec4<f32>(color.rgb / max(color.a, 0.00001), color.a) * in.color;
+}
+"#
 );
 
 // Tracy zone marker: a scoped span guard under `profiling` (native only),
@@ -106,6 +123,7 @@ pub struct Renderer {
     pub surface: wgpu::Surface<'static>,
     pub surface_config: wgpu::SurfaceConfiguration,
     pub pipeline: wgpu::RenderPipeline,
+    target_pipeline: wgpu::RenderPipeline,
     pub texture_bind_group_layout: Arc<wgpu::BindGroupLayout>,
     pub projection_bind_group: wgpu::BindGroup,
     pub projection_buffer: wgpu::Buffer,
@@ -124,8 +142,16 @@ pub struct Renderer {
     /// `Game::new`, which only has an immutable `&Renderer`).
     pub(crate) custom_shaders: ShaderRegistry,
     /// Reference instant for the auto-advanced `ShaderUniforms::time`.
-    pub(crate) frame_start: std::time::Instant,
+    pub(crate) frame_start: Instant,
     draw_commands: Vec<DrawCommand>,
+    offscreen_passes: Vec<OffscreenPass>,
+    offscreen_vertices: Vec<wgpu::Buffer>,
+    active_target: Option<RenderTarget>,
+    target_sources: Vec<RenderTarget>,
+    postprocess: Option<ShaderId>,
+    postprocess_target: Option<RenderTarget>,
+    postprocess_vertices: wgpu::Buffer,
+    frame_prepared: bool,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     pub virtual_width: f32,
@@ -139,6 +165,12 @@ pub struct Renderer {
 const MAX_SPRITES: usize = 10_000;
 const VERTICES_PER_SPRITE: usize = 4;
 const INDICES_PER_SPRITE: usize = 6;
+
+struct OffscreenPass {
+    target: RenderTarget,
+    clear_color: [f32; 4],
+    commands: Vec<DrawCommand>,
+}
 
 impl Renderer {
     pub fn new(
@@ -262,7 +294,30 @@ impl Renderer {
             surface_config.format,
             &shader,
             "sprite_pipeline",
+            Some(wgpu::BlendState::ALPHA_BLENDING),
         );
+        let target_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("target_sprite_shader"),
+            source: wgpu::ShaderSource::Wgsl(TARGET_SPRITE_SHADER.into()),
+        });
+        let target_pipeline = create_pipeline(
+            &device,
+            &pipeline_layout,
+            surface_config.format,
+            &target_shader,
+            "target_sprite_pipeline",
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
+        let postprocess_vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("postprocess_quad"),
+            contents: bytemuck::cast_slice(&sprite_vertices(&[DrawCommand {
+                src_rect: [0.0, 0.0, 1.0, 1.0],
+                dst_rect: [0.0, 0.0, virtual_width, virtual_height],
+                color: [1.0; 4],
+                ..Default::default()
+            }])),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
 
         let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sprite_vertex_buffer"),
@@ -290,6 +345,7 @@ impl Renderer {
             surface,
             surface_config,
             pipeline,
+            target_pipeline,
             texture_bind_group_layout: Arc::new(texture_bind_group_layout),
             projection_bind_group,
             projection_buffer,
@@ -298,8 +354,16 @@ impl Renderer {
             _default_uniform_buffer: default_uniform_buffer,
             default_uniform_bind_group,
             custom_shaders: RefCell::new(Vec::new()),
-            frame_start: std::time::Instant::now(),
+            frame_start: Instant::now(),
             draw_commands: Vec::with_capacity(256),
+            offscreen_passes: Vec::new(),
+            offscreen_vertices: Vec::new(),
+            active_target: None,
+            target_sources: Vec::new(),
+            postprocess: None,
+            postprocess_target: None,
+            postprocess_vertices,
+            frame_prepared: false,
             sprite_overflow_warned: false,
             vertex_buffer,
             index_buffer,
@@ -318,6 +382,7 @@ impl Renderer {
         &self,
         label: &str,
         module: &wgpu::ShaderModule,
+        blend: Option<wgpu::BlendState>,
     ) -> wgpu::RenderPipeline {
         create_pipeline(
             &self.device,
@@ -325,6 +390,7 @@ impl Renderer {
             self.surface_config.format,
             module,
             label,
+            blend,
         )
     }
 
@@ -346,14 +412,210 @@ impl Renderer {
         self.draw_commands.push(cmd);
     }
 
-    /// Enforce the sprite cap and apply layer ordering.
-    ///
-    /// Must run before vertices are built and before `execute_draw_commands`, and
-    /// both must see the *same* list — the batch ranges computed there index into
-    /// the vertex buffer built here.
-    fn prepare_draw_commands(&mut self) {
+    /// Create a reusable color attachment that can be sampled as a sprite.
+    /// Drawing still uses the game's virtual coordinates, scaled to this size.
+    pub fn create_render_target(
+        &self,
+        label: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<RenderTarget> {
+        let limit = self.max_texture_dimension();
+        ensure!(
+            width > 0 && height > 0 && width <= limit && height <= limit,
+            "render target dimensions {width} by {height} must be within 1..={limit}",
+        );
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.surface_config.format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        Ok(RenderTarget {
+            texture: Arc::new(Texture::bind(
+                &self.device,
+                &self.texture_bind_group_layout,
+                texture,
+                label,
+            )),
+            device: Arc::clone(&self.device),
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn record_render_target(
+        &mut self,
+        target: &RenderTarget,
+        clear_color: [f32; 4],
+        draw: impl FnOnce(&mut Self),
+    ) -> Result<()> {
+        self.check_render_target(target)?;
+        ensure!(
+            self.active_target.is_none(),
+            "render target passes cannot be nested"
+        );
+        let main_commands = std::mem::take(&mut self.draw_commands);
+        self.active_target = Some(target.clone());
+        draw(self);
+        self.active_target = None;
+        let mut commands = std::mem::replace(&mut self.draw_commands, main_commands);
+        enforce_sprite_cap(&mut commands, &mut self.sprite_overflow_warned);
+        sort_by_layer(&mut commands);
+        let [r, g, b, a] = clear_color;
+        self.offscreen_passes.push(OffscreenPass {
+            target: target.clone(),
+            clear_color: [r * a, g * a, b * a, a],
+            commands,
+        });
+        Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn draw_render_target(
+        &mut self,
+        target: &RenderTarget,
+        mut command: DrawCommand,
+    ) -> Result<()> {
+        self.check_render_target(target)?;
+        ensure!(
+            !self
+                .active_target
+                .as_ref()
+                .is_some_and(|current| current.same_texture(target)),
+            "cannot sample a render target in its own pass",
+        );
+        let index = match self
+            .target_sources
+            .iter()
+            .position(|source| source.same_texture(target))
+        {
+            Some(index) => index,
+            None => {
+                let index = self.target_sources.len();
+                self.target_sources.push(target.clone());
+                index
+            }
+        };
+        // Source handles occupy the opposite end from the zero-based asset IDs
+        // and only live for this frame.
+        command.texture_id = TextureId(usize::MAX - index);
+        self.draw_sprite(command);
+        Ok(())
+    }
+
+    fn check_render_target(&self, target: &RenderTarget) -> Result<()> {
+        ensure!(
+            Arc::ptr_eq(&self.device, &target.device),
+            "render target belongs to another renderer device"
+        );
+        Ok(())
+    }
+
+    /// Apply a custom shader to the game and UI after they are drawn.
+    /// Passing the default shader disables postprocessing for this frame.
+    pub fn set_postprocess_shader(&mut self, shader: ShaderId) -> Result<()> {
+        ensure!(
+            self.active_target.is_none(),
+            "postprocessing can only be set for the main pass"
+        );
+        if shader.is_default() {
+            self.postprocess = None;
+            return Ok(());
+        }
+        {
+            let mut shaders = self.custom_shaders.borrow_mut();
+            let entry = shaders
+                .get_mut(shader.0 - 1)
+                .ok_or_else(|| anyhow::anyhow!("unknown postprocessing shader"))?;
+            if entry.postprocess_pipeline.is_none() {
+                entry.postprocess_pipeline =
+                    Some(self.build_pipeline("postprocess_pipeline", &entry.module, None));
+            }
+        }
+        if self.postprocess_target.is_none() {
+            self.postprocess_target = Some(self.create_render_target(
+                "postprocess_source",
+                self.virtual_width as u32,
+                self.virtual_height as u32,
+            )?);
+        }
+        self.postprocess = Some(shader);
+        Ok(())
+    }
+
+    fn prepare_frame(&mut self, textures: &[&Texture]) {
+        if self.frame_prepared {
+            return;
+        }
+        self.advance_shader_time();
         enforce_sprite_cap(&mut self.draw_commands, &mut self.sprite_overflow_warned);
         sort_by_layer(&mut self.draw_commands);
+        let vertices = sprite_vertices(&self.draw_commands);
+        if !vertices.is_empty() {
+            self.queue
+                .write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+        }
+        // Submit user targets once, then let the window and screenshot both
+        // read the same outputs. Re-running a pass that reads an older target
+        // before it is overwritten later in the frame could change the result.
+        if !self.offscreen_passes.is_empty() {
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("render_targets_encoder"),
+                });
+            let mut vertex_slot = 0;
+            for pass in &self.offscreen_passes {
+                let mut output = begin_color_pass(
+                    &mut encoder,
+                    &pass.target.texture.view,
+                    "user_render_target",
+                    pass.clear_color,
+                );
+                if pass.commands.is_empty() {
+                    continue;
+                }
+                let vertices = sprite_vertices(&pass.commands);
+                let bytes = bytemuck::cast_slice(&vertices);
+                if self
+                    .offscreen_vertices
+                    .get(vertex_slot)
+                    .is_none_or(|buffer| buffer.size() < bytes.len() as u64)
+                {
+                    let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("target_sprite_vertices"),
+                        size: bytes.len().next_power_of_two() as u64,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    if let Some(slot) = self.offscreen_vertices.get_mut(vertex_slot) {
+                        *slot = buffer;
+                    } else {
+                        self.offscreen_vertices.push(buffer);
+                    }
+                }
+                let buffer = &self.offscreen_vertices[vertex_slot];
+                self.queue.write_buffer(buffer, 0, bytes);
+                self.execute_draw_commands(
+                    &mut output,
+                    textures,
+                    pass.target.size(),
+                    &pass.commands,
+                    buffer,
+                );
+                vertex_slot += 1;
+            }
+            self.queue.submit(std::iter::once(encoder.finish()));
+        }
+        self.frame_prepared = true;
     }
 
     /// Request a screenshot to be captured on the next render.
@@ -365,121 +627,104 @@ impl Renderer {
     /// Render all queued draw commands and present to screen.
     pub fn render(&mut self, clear_color: [f32; 4], textures: &[&Texture]) -> Result<()> {
         zone!("gpu_submit");
-        // Push the current wall-clock time into every custom shader's uniform
-        // buffer before any drawing, so the main pass and the screenshot pass
-        // (which run the same execute_draw_commands) observe identical uniforms.
-        self.advance_shader_time();
+        let result = self.present_frame(clear_color, textures);
+        self.draw_commands.clear();
+        self.offscreen_passes.clear();
+        self.target_sources.clear();
+        self.postprocess = None;
+        self.frame_prepared = false;
+        result
+    }
+
+    fn present_frame(&mut self, clear_color: [f32; 4], textures: &[&Texture]) -> Result<()> {
         let output = self.surface.get_current_texture()?;
         let view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-
+        self.prepare_frame(textures);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("render_encoder"),
             });
-
-        self.prepare_draw_commands();
-
-        // Build vertex data from draw commands
-        let mut vertices: Vec<SpriteVertex> = Vec::with_capacity(self.draw_commands.len() * 4);
-
-        for cmd in &self.draw_commands {
-            let [su, sv, sw, sh] = cmd.src_rect;
-
-            let (tu_left, tu_right) = if cmd.flip_x {
-                (su + sw, su)
-            } else {
-                (su, su + sw)
-            };
-            let (tv_top, tv_bottom) = if cmd.flip_y {
-                (sv + sh, sv)
-            } else {
-                (sv, sv + sh)
-            };
-
-            let corners = quad_corners(cmd.dst_rect, cmd.rotation);
-            let uvs = [
-                [tu_left, tv_top],
-                [tu_right, tv_top],
-                [tu_right, tv_bottom],
-                [tu_left, tv_bottom],
-            ];
-            for (position, tex_coords) in corners.into_iter().zip(uvs) {
-                vertices.push(SpriteVertex {
-                    position,
-                    tex_coords,
-                    color: cmd.color,
-                });
-            }
-        }
-
-        if !vertices.is_empty() {
-            self.queue
-                .write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
-        }
-
-        // Main render pass to surface
-        {
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("sprite_render_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: clear_color[0] as f64,
-                            g: clear_color[1] as f64,
-                            b: clear_color[2] as f64,
-                            a: clear_color[3] as f64,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                ..Default::default()
-            });
-
-            // Main pass: the target is the swapchain surface.
-            self.execute_draw_commands(
-                &mut render_pass,
-                textures,
-                self.surface_config.width,
-                self.surface_config.height,
-            );
-        }
-
+        self.encode_frame(
+            &mut encoder,
+            &view,
+            [self.surface_config.width, self.surface_config.height],
+            clear_color,
+            textures,
+        );
         self.queue.submit(std::iter::once(encoder.finish()));
         output.present();
 
-        // Screenshot capture (after present, draw commands still available)
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(screenshot_path) = self.pending_screenshot.take() {
             self.capture_screenshot(clear_color, textures, &screenshot_path);
         }
-
-        self.draw_commands.clear();
-
         Ok(())
     }
 
-    /// Execute batched draw commands on a render pass.
-    /// `target_width`/`target_height` are the dimensions of the attachment being
-    /// drawn into, in physical pixels.
-    ///
-    /// They are **not** always the surface size: the screenshot paths render into
-    /// an offscreen texture sized to the virtual resolution. wgpu validates
-    /// scissor rects against the attachment, so using the surface size there is a
-    /// hard validation error, not a cosmetic mismatch.
-    fn execute_draw_commands<'a>(
-        &'a self,
-        render_pass: &mut wgpu::RenderPass<'a>,
-        textures: &'a [&'a Texture],
-        target_width: u32,
-        target_height: u32,
+    fn encode_frame(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        size: [u32; 2],
+        clear_color: [f32; 4],
+        textures: &[&Texture],
     ) {
-        if self.draw_commands.is_empty() {
+        let shaders = self.custom_shaders.borrow();
+        let effect = self
+            .postprocess
+            .and_then(|shader| shaders.get(shader.0 - 1));
+        if let Some((effect, target)) = effect.zip(self.postprocess_target.as_ref()) {
+            {
+                let mut scene = begin_color_pass(
+                    encoder,
+                    &target.texture.view,
+                    "postprocess_scene",
+                    clear_color,
+                );
+                self.execute_draw_commands(
+                    &mut scene,
+                    textures,
+                    target.size(),
+                    &self.draw_commands,
+                    &self.vertex_buffer,
+                );
+            }
+            let mut output = begin_color_pass(encoder, view, "postprocess_output", clear_color);
+            if let Some(pipeline) = &effect.postprocess_pipeline {
+                output.set_pipeline(pipeline);
+                output.set_bind_group(0, &self.projection_bind_group, &[]);
+                output.set_bind_group(1, &target.texture.bind_group, &[]);
+                output.set_bind_group(2, &effect.bind_group, &[]);
+                output.set_vertex_buffer(0, self.postprocess_vertices.slice(..));
+                output.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+                output.draw_indexed(0..6, 0, 0..1);
+            }
+        } else {
+            let mut output = begin_color_pass(encoder, view, "sprite_render_pass", clear_color);
+            self.execute_draw_commands(
+                &mut output,
+                textures,
+                size,
+                &self.draw_commands,
+                &self.vertex_buffer,
+            );
+        }
+    }
+
+    /// Execute batched draw commands on a render pass.
+    /// `size` is the attachment size, used when scaling scissor rectangles.
+    fn execute_draw_commands(
+        &self,
+        render_pass: &mut wgpu::RenderPass<'_>,
+        textures: &[&Texture],
+        [target_width, target_height]: [u32; 2],
+        commands: &[DrawCommand],
+        vertices: &wgpu::Buffer,
+    ) {
+        if commands.is_empty() {
             return;
         }
 
@@ -487,26 +732,31 @@ impl Renderer {
         // pipeline, so they are set once. Group(1) texture and group(2) shader
         // uniforms change per batch.
         render_pass.set_bind_group(0, &self.projection_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        render_pass.set_vertex_buffer(0, vertices.slice(..));
         render_pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
 
         // Custom shaders live here (id n → index n-1); id 0 uses the built-in
         // pipeline and its default uniform bind group.
         let shaders = self.custom_shaders.borrow();
-        let mut current_shader = usize::MAX;
+        let mut current_pipeline = None;
 
-        for batch in compute_batches(&self.draw_commands) {
-            if batch.shader_id != current_shader {
+        for batch in compute_batches(commands) {
+            let is_target = batch.texture_index >= textures.len();
+            let key = (batch.shader_id, batch.shader_id == 0 && is_target);
+            if Some(key) != current_pipeline {
                 let (pipeline, uniform_group) = match batch.shader_id {
+                    0 if is_target => (&self.target_pipeline, &self.default_uniform_bind_group),
                     0 => (&self.pipeline, &self.default_uniform_bind_group),
                     id => {
-                        let entry = &shaders[id - 1];
+                        let Some(entry) = shaders.get(id - 1) else {
+                            continue;
+                        };
                         (&entry.pipeline, &entry.bind_group)
                     }
                 };
                 render_pass.set_pipeline(pipeline);
                 render_pass.set_bind_group(2, uniform_group, &[]);
-                current_shader = batch.shader_id;
+                current_pipeline = Some(key);
             }
             match batch.clip {
                 Some(clip) => {
@@ -529,9 +779,13 @@ impl Renderer {
                 }
                 None => render_pass.set_scissor_rect(0, 0, target_width, target_height),
             }
-            if batch.texture_index < textures.len() {
-                render_pass.set_bind_group(1, &textures[batch.texture_index].bind_group, &[]);
-            }
+            let texture = textures.get(batch.texture_index).copied().or_else(|| {
+                self.target_sources
+                    .get(usize::MAX - batch.texture_index)
+                    .map(|target| target.texture.as_ref())
+            });
+            let Some(texture) = texture else { continue };
+            render_pass.set_bind_group(1, &texture.bind_group, &[]);
             let end = batch.start + batch.count;
             render_pass.draw_indexed((batch.start as u32 * 6)..(end as u32 * 6), 0, 0..1);
         }
@@ -583,29 +837,13 @@ impl Renderer {
                 label: Some("screenshot_encoder"),
             });
 
-        {
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("screenshot_render_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &offscreen_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: clear_color[0] as f64,
-                            g: clear_color[1] as f64,
-                            b: clear_color[2] as f64,
-                            a: clear_color[3] as f64,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                ..Default::default()
-            });
-
-            // Screenshot pass: the target is a virtual-resolution texture.
-            self.execute_draw_commands(&mut render_pass, textures, vw, vh);
-        }
+        self.encode_frame(
+            &mut encoder,
+            &offscreen_view,
+            [vw, vh],
+            clear_color,
+            textures,
+        );
 
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -680,10 +918,11 @@ impl Renderer {
     /// Returns a `ScreenshotCapture` that can be resolved asynchronously to PNG bytes.
     #[cfg(target_arch = "wasm32")]
     pub fn start_screenshot_capture(
-        &self,
+        &mut self,
         clear_color: [f32; 4],
         textures: &[&Texture],
     ) -> ScreenshotCapture {
+        self.prepare_frame(textures);
         let vw = self.virtual_width as u32;
         let vh = self.virtual_height as u32;
         let bytes_per_pixel = 4u32;
@@ -721,29 +960,13 @@ impl Renderer {
                 label: Some("screenshot_encoder"),
             });
 
-        {
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("screenshot_render_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &offscreen_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: clear_color[0] as f64,
-                            g: clear_color[1] as f64,
-                            b: clear_color[2] as f64,
-                            a: clear_color[3] as f64,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                ..Default::default()
-            });
-
-            // Screenshot pass: the target is a virtual-resolution texture.
-            self.execute_draw_commands(&mut render_pass, textures, vw, vh);
-        }
+        self.encode_frame(
+            &mut encoder,
+            &offscreen_view,
+            [vw, vh],
+            clear_color,
+            textures,
+        );
 
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -864,15 +1087,14 @@ impl ScreenshotCapture {
 }
 
 /// Create a render pipeline from a shader module, sharing the fixed sprite
-/// vertex layout, the (projection, texture, uniform) pipeline layout, and alpha
-/// blending. Both the built-in sprite shader and custom shaders go through here,
-/// which is what makes them batch-interchangeable.
+/// vertex layout and (projection, texture, uniform) pipeline layout.
 fn create_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     target_format: wgpu::TextureFormat,
     module: &wgpu::ShaderModule,
     label: &str,
+    blend: Option<wgpu::BlendState>,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -908,7 +1130,7 @@ fn create_pipeline(
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
                 format: target_format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                blend,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
             compilation_options: Default::default(),
@@ -922,6 +1144,58 @@ fn create_pipeline(
         multiview: None,
         cache: None,
     })
+}
+
+fn begin_color_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    label: &str,
+    [r, g, b, a]: [f32; 4],
+) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color {
+                    r: r.into(),
+                    g: g.into(),
+                    b: b.into(),
+                    a: a.into(),
+                }),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    })
+}
+
+fn sprite_vertices(commands: &[DrawCommand]) -> Vec<SpriteVertex> {
+    let mut vertices = Vec::with_capacity(commands.len() * VERTICES_PER_SPRITE);
+    for cmd in commands {
+        let [su, sv, sw, sh] = cmd.src_rect;
+        let mut u = [su, su + sw];
+        let mut v = [sv, sv + sh];
+        if cmd.flip_x {
+            u.swap(0, 1);
+        }
+        if cmd.flip_y {
+            v.swap(0, 1);
+        }
+        let [left, right] = u;
+        let [top, bottom] = v;
+        let uvs = [[left, top], [right, top], [right, bottom], [left, bottom]];
+        let corners = quad_corners(cmd.dst_rect, cmd.rotation);
+        for (position, tex_coords) in corners.into_iter().zip(uvs) {
+            vertices.push(SpriteVertex {
+                position,
+                tex_coords,
+                color: cmd.color,
+            });
+        }
+    }
+    vertices
 }
 
 fn orthographic_projection(width: f32, height: f32) -> [f32; 16] {

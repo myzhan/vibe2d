@@ -98,6 +98,8 @@ impl ShaderUniforms {
 /// plus the latest CPU-side uniforms so `time` can be merged in on write.
 pub(crate) struct ShaderEntry {
     pub pipeline: wgpu::RenderPipeline,
+    pub module: wgpu::ShaderModule,
+    pub postprocess_pipeline: Option<wgpu::RenderPipeline>,
     pub uniform_buffer: wgpu::Buffer,
     pub bind_group: wgpu::BindGroup,
     pub uniforms: ShaderUniforms,
@@ -144,7 +146,7 @@ impl Renderer {
                 label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
             });
-        let pipeline = self.build_pipeline(label, &module);
+        let pipeline = self.build_pipeline(label, &module, Some(wgpu::BlendState::ALPHA_BLENDING));
 
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -176,6 +178,8 @@ impl Renderer {
         let mut registry = self.custom_shaders.borrow_mut();
         registry.push(ShaderEntry {
             pipeline,
+            module,
+            postprocess_pipeline: None,
             uniform_buffer,
             bind_group,
             uniforms: ShaderUniforms::default(),
@@ -207,8 +211,8 @@ impl Renderer {
     }
 
     /// Advance `time` on every custom shader's uniform buffer to the current
-    /// wall-clock second. Called once per frame from `Renderer::render` so the
-    /// main and screenshot passes observe identical uniform state.
+    /// wall-clock second. Called once during frame preparation so all passes
+    /// observe identical uniform state.
     pub(crate) fn advance_shader_time(&self) {
         let time = self.frame_start.elapsed().as_secs_f32();
         let mut registry = self.custom_shaders.borrow_mut();

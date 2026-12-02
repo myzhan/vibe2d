@@ -23,6 +23,7 @@ vibe2d/
 │   │       ├── game.rs         # Game trait 定义
 │   │       ├── context.rs      # Context 结构体（assets、audio、ui_state）
 │   │       ├── screen.rs       # Screen 结构体（draw_sprite、draw_text 等）
+│   │       ├── tilemap.rs      # 分层地图与视口裁剪绘制
 │   │       └── config.rs       # GameConfig，从 game.yaml 解析
 │   ├── vibe_render/            # 基于 wgpu 的 sprite batch 渲染器 + 字体 atlas
 │   │   └── src/
@@ -37,6 +38,7 @@ vibe2d/
 │   │       └── gamepad.rs      # gilrs → vibe_input 翻译 + 震动播放（`gamepad` feature）
 │   ├── vibe_input/             # InputState + action 映射（键盘 + 鼠标 + 手柄）
 │   ├── vibe_asset/             # AssetManager（纹理、字体，名称→ID 查找）
+│   │   └── src/aseprite.rs     # 用 serde_json 将图集元数据导入动画片段
 │   ├── vibe_audio/             # AudioEngine（rodio，WAV 播放）
 │   ├── vibe_debug/             # VDP WebSocket 服务（tokio，JSON-RPC 2.0）
 │   ├── vibe_ui/                # 即时模式 UI 系统
@@ -58,9 +60,9 @@ vibe2d/
 │   │       ├── grid.rs         # 均匀网格后端（默认）
 │   │       ├── observer.rs     # Observer + AoiEvent::Enter/Leave
 │   │       └── raycast.rs      # ray_vs_shape（Point/Circle/Aabb）
-│   └── vibe_physics/           # 占位 crate —— 尚未实现，未来将依赖 vibe_aoi 做 broadphase
+│   └── vibe_physics/           # AABB 运动学碰撞，复用 vibe_aoi 做 broadphase
 ├── tools/
-│   └── vibe-cli/               # CLI 工具：vibe new/inspect/rpc/screenshot
+│   └── vibe-cli/               # CLI 工具：vibe new/inspect/rpc/screenshot/scenario
 ├── examples/
 │   ├── flappy-bird/            # 完整的 Flappy Bird 游戏（约 480 行）
 │   ├── tetris/                 # 俄罗斯方块
@@ -68,7 +70,8 @@ vibe2d/
 │   ├── ui/                     # UI 系统演示
 │   ├── aoi-demo/               # AOI 演示：移动圆 + 散点 + Observer enter/leave
 │   ├── gamepad/                # 手柄测试器（按键网格 / 摇杆 / 扳机 / action / 震动）
-│   └── shader-demo/            # 自定义片段 shader 演示（等离子 + ripple）
+│   ├── shader-demo/            # 自定义片段 shader、离屏目标和全屏后处理
+│   └── platformer/             # Relay Run，分层地图与单向平台演示
 ├── docs/
 │   ├── architecture.md         # 详细架构文档
 │   ├── vdp.md                  # VDP 协议规范
@@ -92,12 +95,15 @@ vibe2d/
   │     │     ├── vibe_audio       （rodio 音效播放）
   │     │     ├── vibe_ui          （即时模式 UI）
   │     │     └── vibe_debug       （可选，通过 "vdp" feature 启用）
-  │     └── vibe_aoi               （可选；空间查询库，按需引入）
+  │     ├── vibe_aoi               （可选；空间查询库，按需引入）
+  │     └── vibe_physics           （可选；运动学碰撞，依赖 vibe_aoi）
   └── [dev-dependencies]
         └── vibe_test              （可选，VDP 集成测试工具库；仅在 `cargo test` 时拉取）
 ```
 
 **注意**：`vibe_aoi` 故意**不**作为 `vibe2d` 的子依赖、**不**进 `Context`。它是**可选的独立工具库**，只有用得到空间查询（broadphase、AOI、raycast、enter/leave 事件）的游戏才在自己的 `Cargo.toml` 里直接 `vibe_aoi.workspace = true`。理由见 `docs/aoi.md`。游戏自己持有 `AoiWorld` 实例并通过 `handle_vdp()` 转发 `aoi.*` 方法（详见下方「添加新 VDP 方法」一节和 `examples/aoi-demo`）。
+
+CLI 的 `vibe scenario run` 使用 `vibe_test` 的 `vdp` feature 启动并控制测试游戏子进程。
 
 ## 核心 API
 
@@ -403,6 +409,9 @@ fn handle_vdp(&mut self, method: &str, params: &serde_json::Value)
 4. 新增/修改 shader 类型时：`DrawCommand`（`renderer.rs`）、`compute_batches` 断批逻辑、
    `shader_common.wgsl` 的 uniform 布局三者必须同步（`vibe_render` 有内存布局单测锁定）。
 5. 非法 WGSL 在**原生**平台经 wgpu error scope 返回 `Err`（不 panic）；wasm 上落到浏览器 error handler。
+6. 用 `Renderer::create_render_target` 分配可复用的离屏纹理，再用 `Screen::on_render_target`
+   和 `draw_render_target` 分别绘制和采样。需要处理完整画面时，每帧在 `Game::draw` 中调用
+   `Screen::set_postprocess_shader`，shader 的纹理输入包含游戏和 UI。
 
 参考实现：`examples/shader-demo`（等离子背景 + ripple 弹跳球 + 内置 HUD 共存），及其 VDP
 端到端测试 `examples/shader-demo/tests/vdp_shader.rs`（截图读像素断言自定义管线真的渲染）。
@@ -449,7 +458,7 @@ Vibe2D 分两层：
    serde_json.workspace = true
    ```
 2. 确保 `game.yaml` 中 `debug.vdp.enabled: true`，并使用**独立端口**避免与其他 example 冲突
-   （ui-demo=9230、aoi-demo=9232、gamepad-tester=9233、shader-demo=9234；flappy-bird / tetris / mari0 目前
+   （ui-demo=9230、aoi-demo=9232、gamepad-tester=9233、shader-demo=9234、platformer=9235；flappy-bird / tetris / mari0 目前
    都用 9229，串行跑测试时才没暴露成问题）。
 3. 在 `examples/<game>/tests/<name>.rs` 中写 `#[tokio::test(flavor = "multi_thread")] #[ignore]` 测试，用 `vibe_test::GameHarness::launch("<game>", <port>)` 启动进程并拿到一个带 VDP 客户端的 harness。
    **断言依赖某个 feature 的状态时，用 `LaunchOptions` 把 feature 集钉死**，

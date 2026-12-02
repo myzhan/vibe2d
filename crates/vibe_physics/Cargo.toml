@@ -6,3 +6,4 @@ license.workspace = true
 
 [dependencies]
 glam.workspace = true
+vibe_aoi.workspace = true

@@ -7,6 +7,7 @@ struct UiDemo {
 
     // Interactive state
     click_count: u32,
+    buttons_open: bool,
     progress: f32,
     progress_direction: f32,
     messages: Vec<String>,
@@ -18,6 +19,7 @@ impl Game for UiDemo {
             vw: ctx.virtual_width,
             vh: ctx.virtual_height,
             click_count: 0,
+            buttons_open: true,
             progress: 0.0,
             progress_direction: 1.0,
             messages: vec![
@@ -140,8 +142,15 @@ impl Game for UiDemo {
         ui.set_cursor(col1, row2);
         ui.set_spacing(4.0);
 
-        if let Some(font) = ctx.assets.font("body") {
+        if let Some(font) = ctx.assets.font("body").filter(|_| self.buttons_open) {
             ui.label_colored(font, "Buttons", UiColor::from_hex(0x55BBFF));
+            if ui.navigate_menu(
+                "buttons",
+                &["btn_click", "btn_reset"],
+                MenuActions::default(),
+            ) {
+                self.buttons_open = false;
+            }
 
             if ui.button_with_id("btn_click", font, "Click me!").clicked() {
                 self.click_count += 1;
@@ -159,9 +168,20 @@ impl Game for UiDemo {
                 text_color: UiColor::WHITE,
                 padding: 6.0,
             };
-            if ui.button_styled(font, "Reset", green_style).clicked() {
+            if ui
+                .button_styled_with_id("btn_reset", font, "Reset", green_style)
+                .clicked()
+            {
                 self.click_count = 0;
                 self.messages.push("Counter reset!".into());
+            }
+        } else if let Some(font) = ctx.assets.font("body") {
+            ui.navigate_menu("main", &["btn_open"], MenuActions::default());
+            if ui
+                .button_with_id("btn_open", font, "Open buttons")
+                .clicked()
+            {
+                self.buttons_open = true;
             }
         }
 

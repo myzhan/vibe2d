@@ -1,8 +1,7 @@
 //! Shader demo — a minimal, runnable showcase of vibe2d's custom-shader
 //! support (the `dev.shader` branch feature).
 //!
-//! It draws three things, each through a *different* render pipeline, to prove
-//! the pieces compose inside one frame and one sprite batcher:
+//! It combines these stages in one frame:
 //!
 //! 1. A fullscreen animated **plasma** background, drawn through a custom
 //!    fragment shader that ignores its texture and synthesises colour from the
@@ -11,6 +10,8 @@
 //!    samples the ball's own circle texture with a time-varying UV offset.
 //! 3. A top HUD bar through the **built-in** sprite pipeline (a tinted quad),
 //!    showing custom and default shaders coexisting and batching normally.
+//! 4. A translucent marker recorded in an offscreen texture and composited
+//!    before a full-frame shader swaps the red and green channels.
 //!
 //! Both custom shaders read `uniforms.params.x` (a game-supplied strength),
 //! wired up via `Screen::set_shader_uniforms`. `time` needs no setup — the
@@ -59,11 +60,20 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 }
 "#;
 
+const CHANNEL_SWAP_FS: &str = r#"
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    return textureSample(t_texture, t_sampler, in.tex_coords).grba;
+}
+"#;
+
 struct ShaderDemo {
     white: TextureId,
     ball: TextureId,
     plasma: ShaderId,
     ripple: ShaderId,
+    channel_swap: ShaderId,
+    marker: RenderTarget,
     ball_pos: Vec2,
     ball_vel: Vec2,
     radius: f32,
@@ -88,12 +98,20 @@ impl Game for ShaderDemo {
         let ripple = renderer
             .create_fragment_shader("ripple", RIPPLE_FS)
             .expect("ripple shader failed to compile");
+        let channel_swap = renderer
+            .create_fragment_shader("channel_swap", CHANNEL_SWAP_FS)
+            .expect("channel-swap shader failed to compile");
+        let marker = renderer
+            .create_render_target("translucent_marker", 64, 36)
+            .expect("create offscreen marker");
 
         Self {
             white,
             ball,
             plasma,
             ripple,
+            channel_swap,
+            marker,
             ball_pos: Vec2::new(VW * 0.5, VH * 0.5),
             ball_vel: Vec2::new(170.0, 120.0),
             radius: 60.0,
@@ -151,6 +169,42 @@ impl Game for ShaderDemo {
                 a: 0.85,
             },
         );
+
+        // 4. Draw a marker onto a transparent attachment and sample it over
+        // black. A clip in virtual coordinates confines it to the left half.
+        screen
+            .on_render_target(
+                &self.marker,
+                Color {
+                    a: 0.0,
+                    ..Color::BLACK
+                },
+                |target| {
+                    target.clipped(0.0, 0.0, VW / 2.0, VH, |target| {
+                        target.draw_sprite_tinted(
+                            self.white,
+                            0.0,
+                            0.0,
+                            VW,
+                            VH,
+                            Color {
+                                r: 1.0,
+                                g: 0.0,
+                                b: 0.0,
+                                a: 0.5,
+                            },
+                        );
+                    });
+                },
+            )
+            .expect("record marker pass");
+        screen.draw_sprite_tinted(self.white, 0.0, VH - 16.0, 16.0, 16.0, Color::BLACK);
+        screen
+            .draw_render_target(&self.marker, [0.0, VH - 16.0, 16.0, 16.0])
+            .expect("sample marker");
+        screen
+            .set_postprocess_shader(self.channel_swap)
+            .expect("set full-frame channel swap");
     }
 
     fn clear_color(&self) -> Color {
@@ -163,6 +217,18 @@ impl Game for ShaderDemo {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     vibe2d::run::<ShaderDemo>("game.yaml");
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+pub fn web_main() {
+    wasm_bindgen_futures::spawn_local(async {
+        vibe2d::run_web::<ShaderDemo>("game.yaml").await;
+    });
 }

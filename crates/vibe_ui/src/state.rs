@@ -56,6 +56,9 @@ pub struct UiState {
     /// Currently focused widget (receives keyboard input).
     pub focused: Option<WidgetId>,
 
+    /// Active menu and its selected button, stored independently of text focus.
+    pub menu_selection: Option<(WidgetId, WidgetId)>,
+
     /// TextInput persistent state indexed by widget ID.
     pub text_inputs: HashMap<WidgetId, TextInputState>,
 
@@ -91,6 +94,7 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             focused: None,
+            menu_selection: None,
             text_inputs: HashMap::new(),
             scroll_lists: HashMap::new(),
             last_frame_widgets: Vec::new(),

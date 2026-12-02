@@ -37,6 +37,8 @@ pub enum WidgetProperties {
         text: String,
         hovered: bool,
         pressed: bool,
+        #[serde(default)]
+        focused: bool,
     },
     Panel {
         children: Vec<WidgetId>,

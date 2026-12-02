@@ -8,6 +8,26 @@ use crate::state::{ScrollbarDrag, UiState};
 use crate::style::{ButtonStyle, PanelStyle, Style, UiColor};
 use crate::vdp::{VdpUiAction, WidgetProperties, WidgetSnapshot, WidgetType};
 
+/// Action mappings for a menu. Bind keyboard and gamepad inputs in `game.yaml`.
+#[derive(Debug, Clone, Copy)]
+pub struct MenuActions<'a> {
+    pub previous: &'a str,
+    pub next: &'a str,
+    pub confirm: &'a str,
+    pub back: &'a str,
+}
+
+impl Default for MenuActions<'_> {
+    fn default() -> Self {
+        Self {
+            previous: "menu_previous",
+            next: "menu_next",
+            confirm: "menu_confirm",
+            back: "menu_back",
+        }
+    }
+}
+
 /// Output returned after a UI frame, indicating what the UI consumed.
 #[derive(Debug, Clone, Default)]
 pub struct UiOutput {
@@ -57,6 +77,10 @@ pub struct UiContext<'a> {
     // Frame tracking
     frame_widgets: Vec<WidgetSnapshot>,
     consumed_mouse: bool,
+    text_owned_input: bool,
+    menu_buttons: Vec<WidgetId>,
+    menu_focus: Option<WidgetId>,
+    menu_confirm: bool,
 
     // VDP actions for this frame
     vdp_actions: Vec<VdpUiAction>,
@@ -94,6 +118,7 @@ impl<'a> UiContext<'a> {
         let (mouse_x, mouse_y) = input.mouse_position();
         let vdp_actions = ui_state.drain_vdp_actions();
         let white_texture_id = ui_state.white_texture_id.unwrap_or(TextureId(0));
+        let text_owned_input = ui_state.focused.is_some();
 
         Self {
             ui_state,
@@ -117,6 +142,10 @@ impl<'a> UiContext<'a> {
             style: Style::default(),
             frame_widgets: Vec::new(),
             consumed_mouse: false,
+            text_owned_input,
+            menu_buttons: Vec::new(),
+            menu_focus: None,
+            menu_confirm: false,
             vdp_actions,
             draw_commands: Vec::new(),
             deferred_bg: Vec::new(),
@@ -134,6 +163,49 @@ impl<'a> UiContext<'a> {
             consumed_mouse: self.consumed_mouse,
             consumed_keyboard: has_focus,
         }
+    }
+
+    /// Enable navigation for the active menu before drawing its buttons.
+    ///
+    /// Pass explicit button IDs in focus order. Selection wraps, starts at the
+    /// first button when the menu changes, and follows pointer clicks on
+    /// the next frame. Use one menu per frame. Returns whether Back was pressed.
+    pub fn navigate_menu(&mut self, id: &str, buttons: &[&str], actions: MenuActions<'_>) -> bool {
+        self.menu_buttons = buttons.iter().copied().map(WidgetId::new).collect();
+        self.menu_focus = None;
+        self.menu_confirm = false;
+        if self.text_owned_input || self.ui_state.focused.is_some() {
+            return false;
+        }
+
+        let menu_id = WidgetId::new(id);
+        let previous = self
+            .ui_state
+            .menu_selection
+            .as_ref()
+            .filter(|(menu, _)| *menu == menu_id)
+            .and_then(|(_, button)| self.menu_buttons.iter().position(|id| id == button));
+        let back = self.input.is_action_just_pressed(actions.back);
+        if !self.menu_buttons.is_empty() {
+            let next = self.input.is_action_just_pressed(actions.next);
+            let prev = self.input.is_action_just_pressed(actions.previous);
+            let index = match previous {
+                Some(index) if next && !prev && !back => (index + 1) % self.menu_buttons.len(),
+                Some(0) if prev && !next && !back => self.menu_buttons.len() - 1,
+                Some(index) if prev && !next && !back => index - 1,
+                Some(index) => index,
+                None => 0,
+            };
+            let focused = self.menu_buttons[index].clone();
+            self.menu_focus = Some(focused.clone());
+            self.ui_state.menu_selection = Some((menu_id, focused));
+            self.menu_confirm = !back
+                && !self.mouse_just_clicked
+                && self.input.is_action_just_pressed(actions.confirm);
+        } else {
+            self.ui_state.menu_selection = None;
+        }
+        back
     }
 
     // ── Layout setters ──────────────────────────────────────────
@@ -306,6 +378,17 @@ impl<'a> UiContext<'a> {
         self.button_impl(id, font, text, &style)
     }
 
+    /// Draw a custom-styled button with an explicit ID for VDP or menu navigation.
+    pub fn button_styled_with_id(
+        &mut self,
+        id: &str,
+        font: &Font,
+        text: &str,
+        style: ButtonStyle,
+    ) -> Response {
+        self.button_impl(WidgetId::new(id), font, text, &style)
+    }
+
     fn button_impl(
         &mut self,
         id: WidgetId,
@@ -324,10 +407,18 @@ impl<'a> UiContext<'a> {
         let hovered = self.hit_test(rect);
         let pressed = hovered && self.mouse_pressed;
         let vdp_clicked = self.has_vdp_click(&id);
-        let clicked = (hovered && self.mouse_just_clicked) || vdp_clicked;
+        let pointer_clicked = hovered && self.mouse_just_clicked;
+        let focused = self.menu_focus.as_ref() == Some(&id) && self.ui_state.focused.is_none();
+        let confirmed = focused && std::mem::take(&mut self.menu_confirm);
 
-        if clicked {
+        if pointer_clicked || vdp_clicked {
             self.consumed_mouse = true;
+            if self.menu_focus.is_some()
+                && self.menu_buttons.contains(&id)
+                && let Some((_, selection)) = &mut self.ui_state.menu_selection
+            {
+                *selection = id.clone();
+            }
         }
 
         // Choose background color based on state
@@ -340,6 +431,21 @@ impl<'a> UiContext<'a> {
         };
 
         self.draw_rect(draw_x, draw_y, btn_w, btn_h, bg_color);
+        if focused {
+            let border = 1.0_f32.min(btn_w / 2.0).min(btn_h / 2.0);
+            let color = style.text_color;
+            self.draw_rect(draw_x, draw_y, btn_w, border, color);
+            self.draw_rect(draw_x, draw_y + btn_h - border, btn_w, border, color);
+            let sides_height = btn_h - border * 2.0;
+            self.draw_rect(draw_x, draw_y + border, border, sides_height, color);
+            self.draw_rect(
+                draw_x + btn_w - border,
+                draw_y + border,
+                border,
+                sides_height,
+                color,
+            );
+        }
         self.draw_text_internal(
             font,
             text,
@@ -357,6 +463,7 @@ impl<'a> UiContext<'a> {
                 text: text.to_string(),
                 hovered,
                 pressed,
+                focused,
             },
         });
 
@@ -365,7 +472,7 @@ impl<'a> UiContext<'a> {
         Response {
             hovered,
             pressed,
-            clicked,
+            clicked: pointer_clicked || vdp_clicked || confirmed,
         }
     }
 
@@ -1326,4 +1433,41 @@ fn clip_draw_command(cmd: &DrawCommand, clip_rect: [f32; 4]) -> Option<DrawComma
         flip_y: cmd.flip_y,
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vibe_input::{ActionConfig, KeyCode};
+
+    #[test]
+    fn menu_selection_follows_ids_and_revalidates_when_buttons_change() {
+        let mut input = InputState::new();
+        input.load_actions(
+            &[(
+                "menu_previous".into(),
+                ActionConfig {
+                    keys: vec!["Up".into()],
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        );
+        let mut state = UiState::new();
+        let mut ui = UiContext::new(&mut state, &input, 320.0, 240.0);
+        ui.navigate_menu("pause", &["resume", "settings"], MenuActions::default());
+        assert_eq!(ui.menu_focus, Some(WidgetId::new("resume")));
+        ui.finish();
+
+        input.on_key_pressed(KeyCode::ArrowUp);
+        let mut ui = UiContext::new(&mut state, &input, 320.0, 240.0);
+        ui.navigate_menu("pause", &["resume", "settings"], MenuActions::default());
+        assert_eq!(ui.menu_focus, Some(WidgetId::new("settings")));
+        ui.finish();
+
+        input.begin_frame();
+        let mut ui = UiContext::new(&mut state, &input, 320.0, 240.0);
+        ui.navigate_menu("pause", &["resume"], MenuActions::default());
+        assert_eq!(ui.menu_focus, Some(WidgetId::new("resume")));
+    }
 }

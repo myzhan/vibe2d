@@ -1,3 +1,4 @@
+mod scenario;
 mod vdp_relay;
 
 use anyhow::Result;
@@ -45,6 +46,11 @@ enum Commands {
         #[arg(short, long, default_value = "ws://127.0.0.1:9229")]
         addr: String,
     },
+    /// Run frame-by-frame regression scenarios against a freshly launched game
+    Scenario {
+        #[command(subcommand)]
+        command: ScenarioCommand,
+    },
     /// Start a VDP relay server for web games
     VdpRelay {
         /// Port to listen on
@@ -53,6 +59,18 @@ enum Commands {
     },
     /// Show engine version info
     Version,
+}
+
+#[derive(Subcommand)]
+enum ScenarioCommand {
+    /// Run a YAML or JSON scenario from the game's Cargo workspace
+    Run {
+        /// Scenario file
+        file: std::path::PathBuf,
+        /// Directory for screenshots on assertion failure
+        #[arg(long, default_value = "target/vibe-scenarios")]
+        artifacts_dir: std::path::PathBuf,
+    },
 }
 
 #[tokio::main]
@@ -110,6 +128,13 @@ async fn main() -> Result<()> {
                 );
             }
         }
+        Commands::Scenario {
+            command:
+                ScenarioCommand::Run {
+                    file,
+                    artifacts_dir,
+                },
+        } => scenario::run(&file, &artifacts_dir).await?,
         Commands::VdpRelay { port } => {
             vdp_relay::run(port).await?;
         }

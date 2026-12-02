@@ -474,6 +474,11 @@ pub trait Game {
 | `playing` | 无 |
 | `dead` | 若当前分数 > 最高分则更新最高分 |
 
+#### `game.setPipes`
+
+替换当前管道，用于在固定位置验证计分或碰撞。每个管道接受虚拟像素坐标
+`x` 和缺口中心 `gap_y`，初始状态为未计分。返回 `{"count": N}`。
+
 ---
 
 ## 架构
@@ -589,6 +594,30 @@ vibe screenshot [--output screenshot.png] [--addr ws://127.0.0.1:9229]
 ```
 
 请求截图。桌面端等待文件写入完成；Web 端自动解码 base64 响应并保存到本地文件。
+
+### `vibe scenario run`
+
+```bash
+cargo run -p vibe-cli -- scenario run examples/flappy-bird/tests/flap-and-score.yaml
+```
+
+在游戏的 Cargo workspace 中运行命令。场景文件接受 YAML 或 JSON，声明游戏的
+`package`、与 `game.yaml` 一致的空闲 VDP `port`、可选的
+`no_default_features` 和 `features`，以及按帧号递增的 `steps`。
+并行运行场景时，每个游戏需配置不同的端口。
+命令启动桌面游戏并暂停，通过可选的 `setup` RPC 设置初始状态。启动到暂停之间
+游戏可能已更新数帧，受初始状态影响的场景应通过 setup 显式设置相关状态和随机种子。
+
+相对帧从 1 开始，每帧先输入、再以 1/60 秒步进、最后执行断言。输入使用
+`engine.simulateInput` 的参数格式。需要在指定帧验证松开事件时，在对应帧显式安排
+`release`，避免自动释放发生在两次步进请求之间。断言中的 `pointer` 是指向游戏快照的 JSON Pointer，
+支持 `equals`、`less_than`、`greater_than`。例如
+`expect: { op: less_than, value: 0 }` 可验证 `/bird/vy` 为负。
+首次断言失败会返回非零退出码，输出帧号和实际值，并在
+`target/vibe-scenarios` 保存截图。用 `--artifacts-dir` 选择目录。
+
+场景使用 `engine.stepAndInspect` 快进。这个调用运行 `Game::update`，
+组件交互依赖的 `Game::update_ui` 仍可通过普通 `engine.step` 测试。
 
 ### `vibe vdp-relay`
 

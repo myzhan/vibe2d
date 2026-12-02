@@ -25,6 +25,18 @@ input:
   actions:
     confirm:
       keys: ["Enter"]
+    menu_previous:
+      keys: ["Up"]
+      gamepad_buttons: ["DPadUp"]
+    menu_next:
+      keys: ["Down"]
+      gamepad_buttons: ["DPadDown"]
+    menu_confirm:
+      keys: ["Enter"]
+      gamepad_buttons: ["South"]
+    menu_back:
+      keys: ["Escape"]
+      gamepad_buttons: ["East"]
 
 debug:
   vdp:

@@ -1,5 +1,8 @@
 use crate::Color;
-use vibe_render::{Font, Renderer, ShaderId, ShaderUniforms, TextureId};
+use vibe_render::{
+    AnimationPlayer, AnimationSet, DrawCommand, Font, RenderTarget, Renderer, ShaderId,
+    ShaderUniforms, TextureId,
+};
 
 /// The render target for the current frame. Users draw to this.
 ///
@@ -210,16 +213,64 @@ impl<'a> Screen<'a> {
         self.renderer.set_shader_uniforms(shader, uniforms);
     }
 
+    /// Draw a pass into a reusable texture before the screen is rendered.
+    /// Offscreen passes run in recording order. Each pass starts with a fresh
+    /// Screen using the same virtual coordinates as the main pass.
+    pub fn on_render_target(
+        &mut self,
+        target: &RenderTarget,
+        clear: Color,
+        draw: impl FnOnce(&mut Screen<'_>),
+    ) -> anyhow::Result<()> {
+        let virtual_width = self.virtual_width;
+        let virtual_height = self.virtual_height;
+        self.renderer
+            .record_render_target(target, clear.to_array(), |renderer| {
+                draw(&mut Screen::new(renderer, virtual_width, virtual_height));
+            })
+    }
+
+    /// Draw a render target like a sprite, with the current shader and draw state.
+    /// Custom shaders sampling a transparent target receive premultiplied RGBA.
+    pub fn draw_render_target(
+        &mut self,
+        target: &RenderTarget,
+        dst_rect: [f32; 4],
+    ) -> anyhow::Result<()> {
+        let mut command = DrawCommand {
+            src_rect: [0.0, 0.0, 1.0, 1.0],
+            dst_rect,
+            color: [1.0; 4],
+            layer: self.layer,
+            clip: self.clip,
+            rotation: self.rotation,
+            shader_id: self.shader,
+            ..Default::default()
+        };
+        self.apply_view_offset(&mut command);
+        self.renderer.draw_render_target(target, command)
+    }
+
+    /// Apply a fragment shader to the complete game and UI for this frame.
+    /// The shader's texture input is the rendered virtual-resolution scene.
+    pub fn set_postprocess_shader(&mut self, shader: ShaderId) -> anyhow::Result<()> {
+        self.renderer.set_postprocess_shader(shader)
+    }
+
     /// Apply the camera/shake offset and hand the command to the renderer.
     ///
     /// Every `draw_*` funnels through here, so world-to-screen translation lives
     /// in exactly one place. Only the position is shifted — width, height,
     /// rotation and UVs are untouched.
-    fn submit(&mut self, mut cmd: vibe_render::DrawCommand) {
+    fn submit(&mut self, mut cmd: DrawCommand) {
+        self.apply_view_offset(&mut cmd);
+        self.renderer.draw_sprite(cmd);
+    }
+
+    fn apply_view_offset(&self, cmd: &mut DrawCommand) {
         let [ox, oy] = self.view_offset();
         cmd.dst_rect[0] -= ox;
         cmd.dst_rect[1] -= oy;
-        self.renderer.draw_sprite(cmd);
     }
 
     /// Draw a filled, antialiased circle centered at `(cx, cy)` with
@@ -387,6 +438,24 @@ impl<'a> Screen<'a> {
             rotation: self.rotation,
             shader_id: self.shader,
         });
+    }
+
+    /// Draw the player's current animation frame. A player without a clip
+    /// queues no draw. The destination describes the original canvas for trimmed frames.
+    pub fn draw_animation(
+        &mut self,
+        set: &AnimationSet,
+        player: &AnimationPlayer,
+        dst_rect: [f32; 4],
+    ) {
+        if let Some(frame) = player.frame(set) {
+            let (texture, src_rect) = set.region(frame);
+            self.draw_sprite_region(
+                texture,
+                src_rect,
+                frame.destination(dst_rect, self.rotation),
+            );
+        }
     }
 
     /// Draw a sub-region of a sprite with flip control.

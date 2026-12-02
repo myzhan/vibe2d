@@ -388,9 +388,18 @@ impl VdpClient {
 /// test gets a clean slate — just make sure tests don't race on the same
 /// VDP port (use `--test-threads=1`, or bind distinct ports in `game.yaml`).
 pub struct GameHarness {
-    child: Option<Child>,
+    _child: RunningGame,
     pub client: VdpClient,
     pub port: u16,
+}
+
+struct RunningGame(Child);
+
+impl Drop for RunningGame {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 /// Options for [`GameHarness::launch_with`].
@@ -450,6 +459,11 @@ impl GameHarness {
     }
 
     pub async fn launch_with(opts: LaunchOptions<'_>) -> Result<Self> {
+        let addr: SocketAddr = ([127, 0, 0, 1], opts.port).into();
+        // Startup must never reuse a game that's already listening on this port.
+        if TcpStream::connect(addr).await.is_ok() {
+            return Err(anyhow!("VDP port {} is occupied", opts.port));
+        }
         let mut cmd = Command::new(env!("CARGO"));
         cmd.args(["run", "--quiet", "-p", opts.package])
             .env("RUST_LOG", "warn")
@@ -468,9 +482,9 @@ impl GameHarness {
         let child = cmd
             .spawn()
             .with_context(|| format!("failed to spawn `{}`", opts.package))?;
+        let mut child = RunningGame(child);
 
-        let addr: SocketAddr = ([127, 0, 0, 1], opts.port).into();
-        let client = wait_for_vdp(addr, opts.ready_timeout)
+        let client = wait_for_vdp(addr, opts.ready_timeout, &mut child.0)
             .await
             .with_context(|| {
                 format!(
@@ -480,7 +494,7 @@ impl GameHarness {
             })?;
 
         Ok(Self {
-            child: Some(child),
+            _child: child,
             client,
             port: opts.port,
         })
@@ -500,39 +514,50 @@ impl std::ops::DerefMut for GameHarness {
     }
 }
 
-impl Drop for GameHarness {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
 /// Poll until a WebSocket handshake succeeds and the VDP server answers
 /// `engine.info` with a vibe2d identity — then return the open client.
-async fn wait_for_vdp(addr: SocketAddr, timeout: Duration) -> Result<VdpClient> {
+async fn wait_for_vdp(addr: SocketAddr, timeout: Duration, child: &mut Child) -> Result<VdpClient> {
     let deadline = Instant::now() + timeout;
     loop {
+        if let Some(status) = child.try_wait()? {
+            return Err(anyhow!("game process exited with {status}"));
+        }
         // Flatten the probe via guard clauses + `?` on a helper; the nested
         // `if let` chain it replaces would otherwise trip `clippy::collapsible_if`.
-        if let Some(client) = try_handshake(addr).await {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if let Ok(Some(client)) = tokio::time::timeout(remaining, try_handshake(addr)).await {
             return Ok(client);
         }
         if Instant::now() >= deadline {
             return Err(anyhow!("timed out waiting for VDP at {}", addr));
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        tokio::time::sleep(remaining.min(Duration::from_millis(500))).await;
     }
 }
 
-/// One probe attempt: TCP reachable → WS upgrade → `engine.info` identity check.
+/// One probe attempt: WS connection → `engine.info` identity check.
 /// Returns `Some(client)` only when all three steps succeed and the identity
 /// matches vibe2d. Any failure is swallowed so the caller can retry.
 async fn try_handshake(addr: SocketAddr) -> Option<VdpClient> {
-    TcpStream::connect(addr).await.ok()?;
     let mut client = VdpClient::connect(addr).await.ok()?;
     let info = client.engine_info().await.ok()?;
     let engine = info.get("engine").and_then(|v| v.as_str())?;
     (engine == "vibe2d").then_some(client)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn launch_rejects_a_port_with_an_existing_listener() -> Result<()> {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let port = listener.local_addr()?.port();
+        let Err(error) = GameHarness::launch("unused-package", port).await else {
+            anyhow::bail!("launch accepted a port that was already occupied");
+        };
+        assert_eq!(error.to_string(), format!("VDP port {port} is occupied"));
+        Ok(())
+    }
 }

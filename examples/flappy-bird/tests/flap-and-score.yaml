@@ -1,0 +1,30 @@
+package: flappy-bird
+port: 9229
+no_default_features: true
+features: [vdp]
+setup:
+  - method: game.setState
+    params: { state: playing }
+  - method: game.setBirdY
+    params: { y: 110, vy: 0 }
+  - method: game.setPipes
+    params:
+      pipes:
+        - { x: 40, gap_y: 125 }
+steps:
+  - frame: 1
+    inputs:
+      - { key: Space, action: tap }
+    assertions:
+      - pointer: /bird/vy
+        expect: { op: less_than, value: 0 }
+      - pointer: /score
+        expect: { op: equals, value: 1 }
+      - pointer: /pipes/0/scored
+        expect: { op: equals, value: true }
+  - frame: 8
+    assertions:
+      - pointer: /score
+        expect: { op: equals, value: 1 }
+      - pointer: /state
+        expect: { op: equals, value: playing }

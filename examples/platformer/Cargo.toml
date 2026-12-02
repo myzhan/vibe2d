@@ -1,0 +1,25 @@
+[package]
+name = "platformer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["vdp", "gamepad"]
+vdp = ["vibe2d/vdp", "dep:serde", "dep:serde_json"]
+gamepad = ["vibe2d/gamepad"]
+
+[dependencies]
+vibe2d.workspace = true
+vibe_physics.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
+anyhow.workspace = true
+tokio.workspace = true
+vibe_test = { workspace = true, features = ["vdp"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true

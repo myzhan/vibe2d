@@ -2,8 +2,10 @@ use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
-use anyhow::Result;
-use vibe_render::{Font, Renderer, Texture, TextureId};
+use anyhow::{Context as _, Result};
+use vibe_render::{AnimationSet, Font, Renderer, Texture, TextureId};
+
+mod aseprite;
 
 /// Pre-fetched asset bytes for platforms without filesystem access (WASM).
 /// Assets are loaded via HTTP before game start and stored in this bundle.
@@ -73,6 +75,19 @@ impl AssetManager {
     pub fn texture_size(&self, id: TextureId) -> (u32, u32) {
         let t = &self.textures[id.0];
         (t.width, t.height)
+    }
+
+    /// Load Aseprite sprite-sheet metadata for a texture already in the asset manager.
+    ///
+    /// Supply the exported JSON bytes, for example with `include_bytes!` on both
+    /// desktop and Web. The spritesheet PNG uses the standard texture loader.
+    pub fn load_aseprite(&self, texture_name: &str, json: &[u8]) -> Result<AnimationSet> {
+        let texture = self
+            .texture_id(texture_name)
+            .with_context(|| format!("unknown Aseprite texture {texture_name:?}"))?;
+        let (width, height) = self.texture_size(texture);
+        aseprite::import(texture, [width, height], json)
+            .with_context(|| format!("import Aseprite metadata for {texture_name:?}"))
     }
 
     /// Get all textures as a slice (for rendering).

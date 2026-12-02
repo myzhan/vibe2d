@@ -505,8 +505,35 @@ struct SetState {
 }
 
 #[cfg(feature = "vdp")]
+#[derive(serde::Deserialize)]
+struct SetPipes {
+    pipes: Vec<SetPipe>,
+}
+
+#[cfg(feature = "vdp")]
+#[derive(serde::Deserialize)]
+struct SetPipe {
+    x: f32,
+    gap_y: f32,
+}
+
+#[cfg(feature = "vdp")]
 #[vibe2d::vdp::vdp_methods]
 impl FlappyBirdGame {
+    #[vdp("game.setPipes")]
+    fn vdp_set_pipes(&mut self, p: SetPipes) -> Result<serde_json::Value, String> {
+        self.pipes = p
+            .pipes
+            .into_iter()
+            .map(|pipe| PipePair {
+                x: pipe.x,
+                gap_y: pipe.gap_y,
+                scored: false,
+            })
+            .collect();
+        Ok(serde_json::json!({"count": self.pipes.len()}))
+    }
+
     #[vdp("game.setBirdY")]
     fn vdp_set_bird_y(&mut self, p: SetBirdY) -> Result<serde_json::Value, String> {
         self.bird_y = p.y as f32;

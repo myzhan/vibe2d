@@ -1,4 +1,5 @@
 use anyhow::Result;
+use std::sync::Arc;
 
 /// A loaded GPU texture with its bind group.
 pub struct Texture {
@@ -15,6 +16,24 @@ pub struct Texture {
 /// `Default`; always set `texture_id` explicitly when building a draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct TextureId(pub usize);
+
+/// A drawable GPU texture created by `Renderer::create_render_target`.
+/// Clones share the same texture.
+#[derive(Clone)]
+pub struct RenderTarget {
+    pub(crate) texture: Arc<Texture>,
+    pub(crate) device: Arc<wgpu::Device>,
+}
+
+impl RenderTarget {
+    pub fn size(&self) -> [u32; 2] {
+        [self.texture.width, self.texture.height]
+    }
+
+    pub(crate) fn same_texture(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.texture, &other.texture)
+    }
+}
 
 impl Texture {
     pub fn from_bytes(
@@ -61,6 +80,15 @@ impl Texture {
             size,
         );
 
+        Ok(Self::bind(device, bind_group_layout, texture, label))
+    }
+
+    pub(crate) fn bind(
+        device: &wgpu::Device,
+        bind_group_layout: &wgpu::BindGroupLayout,
+        texture: wgpu::Texture,
+        label: &str,
+    ) -> Self {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -86,12 +114,12 @@ impl Texture {
             label: Some(&format!("{label}_bind_group")),
         });
 
-        Ok(Self {
+        Self {
+            width: texture.width(),
+            height: texture.height(),
             texture,
             view,
             bind_group,
-            width,
-            height,
-        })
+        }
     }
 }

@@ -12,10 +12,13 @@
 - **文本渲染** — 通过 fontdue 加载 TTF 字体，字形 atlas 光栅化，`draw_text()` / `draw_text_centered()`。
 - **输入系统** — 基于 Action 的输入映射（如 `jump: ["Space"]`），支持键盘、鼠标和手柄的 pressed/held/released 状态追踪。鼠标坐标自动转换为虚拟分辨率。
 - **手柄支持** — 按键 / 摇杆（径向死区）/ 模拟扳机 / 连接断开 / 震动，支持多手柄与本地多人。一个 action 可同时绑定键盘、十字键和摇杆方向。桌面与 Web 通用（Web 无震动）。
-- **即时模式 UI** — 内建 UI 系统，支持 Label、Button、Panel、TextInput、ScrollList，锚点布局，通过 VDP 可完全自动化操控。
+- **即时模式 UI** — 支持 Label、Button、Panel、TextInput、ScrollList 和锚点布局。菜单可用鼠标、键盘、手柄和 VDP 操控。
+- **精灵动画与后处理** — 支持命名动画片段、Aseprite 图集导入，以及可用自定义 shader 合成的离屏渲染目标。
+- **Tilemap 与运动学碰撞** — 按相机范围绘制多层地图，支持 AABB 碰撞和单向平台。
 - **音频引擎** — 基于 rodio 的音效播放，WAV 格式，即发即忘模式。
 - **Vibe Debug Protocol (VDP)** — WebSocket + JSON-RPC 2.0 服务，支持运行时状态检查、状态修改、输入模拟（键盘/鼠标）、暂停/步进调试、截图。可通过 `--no-default-features` 在编译时完全剥离。
 - **CLI 工具** — `vibe inspect`、`vibe rpc`、`vibe screenshot`，从终端与运行中的游戏交互。
+- **场景回归** — `vibe scenario run` 按帧发送输入、检查游戏状态，并在断言失败时保存截图。
 - **纯 CLI 工作流** — 无 GUI 编辑器。代码、配置、运行、调试，全在命令行完成。
 
 ## 截图
@@ -58,7 +61,7 @@ crates/
   vibe_audio/     — 音频引擎（rodio，WAV 播放）
   vibe_debug/     — VDP WebSocket 服务 + JSON-RPC 协议
   vibe_ui/        — 即时模式 UI 系统
-  vibe_physics/   — 物理引擎（占位）
+  vibe_physics/   — 可选的 AABB 格子运动学碰撞
 tools/
   vibe-cli/       — CLI 工具（vibe new/inspect/rpc/screenshot）
 examples/
@@ -68,6 +71,8 @@ examples/
   ui/             — UI 系统演示
   aoi-demo/       — AOI 空间查询演示
   gamepad/        — 手柄测试器（按键网格 / 摇杆 / 扳机 / action / 震动）
+  shader-demo/    — 自定义 shader 与后处理演示
+  platformer/     — Relay Run，分层地图和单向平台演示
 docs/
   architecture.md — 详细架构文档
   api.md          — API 参考

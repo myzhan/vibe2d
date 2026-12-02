@@ -116,6 +116,79 @@ screen.draw_sprite_region(texture_id, src_rect, dst_rect);
 screen.draw_sprite_region_flipped(texture_id, src_rect, dst_rect, flip_x, flip_y);
 ```
 
+### 精灵动画
+
+用 `AnimationSet` 保存同一张图集上的命名 clip，用 `AnimationPlayer` 保存单个精灵的播放进度。
+每帧可以用格子坐标或像素矩形定义，并指定独立时长。
+
+```rust
+use std::time::Duration;
+use vibe2d::prelude::*;
+
+let (width, height) = ctx.assets.texture_size(atlas_id);
+let mut animations = AnimationSet::new(atlas_id, [width, height])?;
+animations.insert(
+    "walk",
+    AnimationClip::new(
+        vec![
+            AnimationFrame::grid("left", [0, 0], [16, 16], Duration::from_millis(100))?,
+            AnimationFrame::new("right", [16, 0, 16, 16], Duration::from_millis(120)),
+        ],
+        Playback::Loop,
+    )?,
+)?;
+let mut player = AnimationPlayer::default();
+player.play(&animations, "walk")?;
+```
+
+在 `update` 中调用 `player.advance(Duration::from_secs_f32(dt))`，
+在 `draw` 中调用 `screen.draw_animation(&animations, &player, [x, y, 16.0, 16.0])`。
+重复调用 `play` 选择当前 clip 会保留进度，需要从头播放时调用 `restart`。
+`Playback::Once` 到达总时长后保持最后一帧，并通过 `is_finished` 报告完成。
+
+#### 导入 Aseprite 图集
+
+将精灵导出为 PNG 图集和带标签的 JSON。下面的命令从游戏 crate 目录运行。
+
+```bash
+aseprite -b hero.aseprite --sheet assets/hero.png --data assets/hero.json \
+  --format json-array --list-tags
+```
+
+在 `game.yaml` 注册 PNG。
+
+```yaml
+assets:
+  textures:
+    hero: assets/hero.png
+```
+
+在 `Game::new` 里读取 JSON，假设游戏入口为 `src/main.rs`，图集上有一个 `walk` 标签。
+
+```rust
+let animations = ctx.assets
+    .load_aseprite("hero", include_bytes!("../assets/hero.json"))
+    .expect("load hero animation");
+let mut player = AnimationPlayer::default();
+player.play(&animations, "walk").expect("find walk animation");
+```
+
+将 `animations` 和 `player` 保存在游戏状态里，照常调用 `advance` 和 `draw_animation`。
+桌面和 Web 使用相同入口。导入支持 `json-array` 和 `json-hash`，按导出顺序读取帧。
+标签决定片段名称、范围、播放方向和有限重复次数。缺省或零次重复表示循环，
+没有标签时以 `default` 循环播放整张图集。
+
+裁边帧保留原始画布内的偏移，绘制时的目标矩形代表原始画布。
+图集尺寸会与已加载的 PNG 校验。遇到旋转打包的图块会返回错误。
+[Aseprite CLI 导出文档](https://aseprite.org/docs/cli/)
+
+### 离屏渲染与全屏后处理
+
+`Renderer::create_render_target` 分配可复用的渲染目标。
+`Screen::on_render_target` 用游戏的虚拟坐标向目标绘制，`draw_render_target` 把结果作为纹理采样。
+每帧调用 `Screen::set_postprocess_shader` 可让片段 shader 处理包含 UI 的完整画面。
+代码示例见 [Shader 指南](shader.md)。
+
 ### 着色绘制
 
 ```rust
@@ -467,6 +540,22 @@ fn update_ui(&mut self, ctx: &mut Context, input: &InputState) {
 }
 ```
 
+### 键盘与手柄菜单导航
+
+在绘制按钮之前，用 `navigate_menu` 声明当前菜单的 ID 和焦点顺序。按钮用
+`button_with_id` 或 `button_styled_with_id` 绘制。确认操作从按钮的 `clicked()` 返回，
+返回操作从 `navigate_menu` 返回。
+
+```rust
+let back = ui.navigate_menu("pause", &["resume", "settings"], MenuActions::default());
+let resume = ui.button_with_id("resume", font, "Resume").clicked();
+let settings = ui.button_with_id("settings", font, "Settings").clicked();
+```
+
+`MenuActions::default()` 对应 `menu_previous`、`menu_next`、`menu_confirm`、`menu_back`，
+在 `game.yaml` 的 `input.actions` 中绑定设备。每帧声明一个活动菜单。完整配置和运行示例见
+[UI Demo](../examples/ui/game.yaml)。
+
 ### 锚点（Anchor）
 
 控制 UI 在屏幕上的位置：`TopLeft`、`TopCenter`、`TopRight`、`CenterLeft`、`Center`、`CenterRight`、`BottomLeft`、`BottomCenter`、`BottomRight`
@@ -523,7 +612,7 @@ self.ui_has_keyboard = output.consumed_keyboard;
 | `engine.setRendering` | `{"enabled": bool}` | 启用/禁用渲染（用于无头步进） |
 | `game.inspect` | — | 完整游戏状态 JSON |
 | `game.screenshot` | `{"path": "..."}` | 截图保存为 PNG |
-| `ui.listWidgets` | — | 列出所有 UI 组件及位置状态 |
+| `ui.listWidgets` | — | 列出 UI 组件的位置与状态，按钮的 `properties.focused` 表示菜单焦点 |
 | `ui.click` | `{"id": "..."}` | 模拟点击组件 |
 | `ui.setText` | `{"id": "...", "text": "..."}` | 设置文本输入内容 |
 | `ui.submit` | `{"id": "..."}` | 模拟 Enter 提交 |
@@ -557,7 +646,10 @@ vibe rpc engine.pause                                           # 暂停
 vibe rpc engine.step '{"frames": 5}'                            # 步进
 vibe rpc engine.simulateInput '{"action": "tap", "key": "Space"}'  # 模拟输入
 vibe screenshot -o capture.png                                  # 截图
+vibe scenario run examples/flappy-bird/tests/flap-and-score.yaml # 按帧回归测试
 ```
+
+场景文件结构见 [VDP 场景回归](vdp.md#vibe-scenario-run)。
 
 ### Python 示例
 
@@ -730,7 +822,33 @@ let s = world.stats();
 
 ### 与 `vibe_physics` 的边界
 
-`vibe_aoi` 回答「**谁在哪儿**」（broadphase + 区域查询）；`vibe_physics`（尚未实现）将回答「**接下来怎么动**」（narrowphase 接触信息 + 动力学积分）。未来 `vibe_physics` 会**直接复用 `vibe_aoi` 的 grid + 几何判定**，不允许另写一套。详见 `docs/aoi.md`。
+`vibe_aoi` 提供区域查询和 broadphase。`vibe_physics` 在此基础上计算运动学位移和接触方向，速度和重力由游戏控制。详见 [AOI 设计文档](aoi.md)。
+
+## Tilemap 与运动学碰撞
+
+`TileMap` 保存多个同尺寸的正交图层。用 `TileMap::new([列数, 行数], [格宽, 格高])` 创建地图，`add_layer(draw_order)` 追加图层，`layer.set(column, row, Some(tile))` 写入地块，传入 `None` 清除。图层的绘制顺序与 `Screen::on_layer` 共用，数值越小越先绘制。相同层级的图层按插入顺序绘制。
+
+`Tile::new(texture_id)` 使用整张纹理。设置地块的 `uv_rect` 可取用图集子区域，格式为归一化的 `[u, v, 宽, 高]`。`map.draw(screen)` 根据相机、屏幕抖动和虚拟分辨率提交可见格子。地块以虚拟像素计，从世界原点向右下排列。
+
+需要地形碰撞的游戏可添加独立依赖 `vibe_physics.workspace = true`。
+
+```rust
+use vibe2d::prelude::*;
+use vibe_physics::{Aabb, ColliderKind, CollisionWorld};
+
+let mut world = CollisionWorld::new(Vec2::new(320.0, 192.0));
+let platform = Aabb::new(Vec2::new(64.0, 96.0), Vec2::new(48.0, 16.0)).unwrap();
+world.insert(platform, ColliderKind::OneWay);
+
+let player = Aabb::new(Vec2::new(80.0, 64.0), Vec2::new(10.0, 12.0)).unwrap();
+let motion = world.move_body(player, Vec2::new(0.0, 25.0));
+assert!(motion.contacts.ground);
+assert_eq!(motion.body.min().y, 84.0);
+```
+
+`move_body` 先扫掠 X 再扫掠 Y，接触后保留另一轴的移动。`Solid` 在四个方向阻挡，`OneWay` 只接住从上方下落的物体。接触标志表示这次位移所遇到的障碍，零位移返回无接触。生成角色时应避开实心障碍物。
+
+运行 `cargo run -p platformer` 体验 Relay Run。方向键或 A/D 移动，Space 跳跃，R 重开。手柄也支持左摇杆、十字键与 South 跳跃。
 
 ### VDP 方法
 
