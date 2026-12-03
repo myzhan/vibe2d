@@ -71,7 +71,7 @@ fn holds(pad: &serde_json::Value, button: &str) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real gamepad-tester window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn connect_shows_up_in_pad_list() {
     let mut h = launch_paused().await;
 
@@ -87,7 +87,7 @@ async fn connect_shows_up_in_pad_list() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real gamepad-tester window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn button_press_and_release_tracked() {
     let mut h = launch_paused().await;
 
@@ -111,7 +111,7 @@ async fn button_press_and_release_tracked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real gamepad-tester window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn tap_auto_releases_next_frame() {
     // Regression test for `pending_gamepad_auto_releases`: without it a tap
     // would stay held forever.
@@ -135,7 +135,7 @@ async fn tap_auto_releases_next_frame() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real gamepad-tester window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn axis_past_threshold_drives_action_with_edges() {
     let mut h = launch_paused().await;
 
@@ -167,7 +167,7 @@ async fn axis_past_threshold_drives_action_with_edges() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real gamepad-tester window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn axis_inside_deadzone_is_inert_but_raw_value_survives() {
     let mut h = launch_paused().await;
 
@@ -190,7 +190,7 @@ async fn axis_inside_deadzone_is_inert_but_raw_value_survives() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real gamepad-tester window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn axis_respects_up_positive_y_convention() {
     let mut h = launch_paused().await;
 
@@ -213,7 +213,7 @@ async fn axis_respects_up_positive_y_convention() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real gamepad-tester window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn disconnect_clears_held_state() {
     // The "unplugged while holding right, character walks into a wall forever"
     // regression.
@@ -239,7 +239,7 @@ async fn disconnect_clears_held_state() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real gamepad-tester window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn analog_trigger_value_round_trips() {
     let mut h = launch_paused().await;
 
@@ -264,7 +264,7 @@ async fn analog_trigger_value_round_trips() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real gamepad-tester window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn two_pads_are_independent() {
     let mut h = launch_paused().await;
 
@@ -287,7 +287,7 @@ async fn two_pads_are_independent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real gamepad-tester window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn select_pad_rejects_out_of_range_index() {
     let mut h = launch_paused().await;
 
@@ -309,7 +309,7 @@ async fn select_pad_rejects_out_of_range_index() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real gamepad-tester window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn rumble_button_queues_a_request() {
     // A headless run can't observe the gilrs call, but it can prove the
     // Context -> GameBridge -> platform queue is wired end to end.
@@ -324,7 +324,7 @@ async fn rumble_button_queues_a_request() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real gamepad-tester window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn unknown_gamepad_button_is_rejected() {
     // Proves the old `-32000 "Gamepad simulation not yet supported"` stub is
     // really gone and that bad names now produce a typed parameter error.
@@ -345,7 +345,7 @@ async fn unknown_gamepad_button_is_rejected() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real gamepad-tester window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn unknown_gamepad_action_is_rejected() {
     let mut h = launch_paused().await;
 
@@ -360,7 +360,7 @@ async fn unknown_gamepad_action_is_rejected() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real gamepad-tester window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn batch_input_accepts_gamepad_entries() {
     // `parse_and_queue_input` used to silently drop `device: "gamepad"`, so
     // batches and stepAndInspect ignored pads even once single-shot worked.
@@ -390,7 +390,7 @@ async fn batch_input_accepts_gamepad_entries() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real gamepad-tester window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn action_bindings_are_read_from_game_yaml() {
     // The action panel is a live readout of the config, not a hardcoded list.
     let mut h = launch_paused().await;

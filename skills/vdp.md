@@ -74,9 +74,11 @@ vibe scenario run examples/flappy-bird/tests/flap-and-score.yaml
 ```
 
 Run from the game's Cargo workspace with the configured VDP port free. The
-scenario starts a fresh desktop process, applies setup RPCs, and advances fixed
+scenario starts a fresh headless and silent process, applies setup RPCs, and advances fixed
 frames with scheduled inputs and JSON Pointer assertions. Failed assertions
-report the frame, actual value, and screenshot path. See [scenario format](../docs/vdp.md#vibe-scenario-run).
+report the frame, actual value, and offscreen screenshot path. Pass `--window`
+to show the game. The `engine.info` response exposes the `headless` flag.
+See [scenario format](../docs/vdp.md#vibe-scenario-run).
 
 ## VDP Protocol Reference
 

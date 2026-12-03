@@ -10,13 +10,13 @@ vdp = ["vibe2d/vdp", "dep:serde", "dep:serde_json"]
 gamepad = ["vibe2d/gamepad"]
 
 [dependencies]
+anyhow.workspace = true
 vibe2d.workspace = true
 vibe_physics.workspace = true
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
-anyhow.workspace = true
 tokio.workspace = true
 vibe_test = { workspace = true, features = ["vdp"] }
 

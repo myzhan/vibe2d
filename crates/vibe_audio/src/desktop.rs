@@ -41,30 +41,35 @@ pub struct AudioEngine {
     music_volume: f32,
 }
 
-/// Volumes start at unity; `Default` can't express that for `f32` so `new()` and
-/// `default_volumes()` both go through this.
+/// Playback volumes start at unity on both audible and silent backends.
 const UNITY: f32 = 1.0;
 
 impl AudioEngine {
     pub fn new() -> Self {
-        let mut engine = match rodio::OutputStream::try_default() {
+        match rodio::OutputStream::try_default() {
             Ok((stream, handle)) => {
                 tracing::info!("Audio initialized");
                 Self {
                     _stream: Some(stream),
                     handle: Some(handle),
-                    ..Default::default()
+                    ..Self::new_silent()
                 }
             }
             Err(e) => {
                 tracing::warn!("Failed to initialize audio: {}", e);
-                Self::default()
+                Self::new_silent()
             }
-        };
-        engine.master_volume = UNITY;
-        engine.sfx_volume = UNITY;
-        engine.music_volume = UNITY;
-        engine
+        }
+    }
+
+    /// Initialize the audio API without opening an output device.
+    pub fn new_silent() -> Self {
+        Self {
+            master_volume: UNITY,
+            sfx_volume: UNITY,
+            music_volume: UNITY,
+            ..Self::default()
+        }
     }
 
     /// Load audio files from config (name -> relative path).
@@ -292,14 +297,19 @@ impl AudioEngine {
 mod tests {
     use super::*;
 
-    /// A silent engine with volumes at unity — what `new()` produces when there
-    /// is no audio device, which is also the CI case.
-    fn silent() -> AudioEngine {
-        let mut e = AudioEngine::default();
-        e.set_master_volume(UNITY);
-        e.set_music_volume(UNITY);
-        e.set_sfx_volume(UNITY);
-        e
+    #[test]
+    fn silent_engine_keeps_default_volumes_without_an_output_device() {
+        let engine = AudioEngine::new_silent();
+        assert!(engine._stream.is_none());
+        assert!(engine.handle.is_none());
+        assert_eq!(
+            [
+                engine.master_volume(),
+                engine.music_volume(),
+                engine.sfx_volume()
+            ],
+            [1.0; 3]
+        );
     }
 
     #[test]
@@ -320,7 +330,7 @@ mod tests {
 
     #[test]
     fn volumes_are_clamped() {
-        let mut e = silent();
+        let mut e = AudioEngine::new_silent();
         e.set_master_volume(5.0);
         assert_eq!(e.master_volume(), 1.0);
         e.set_master_volume(-1.0);
@@ -333,7 +343,7 @@ mod tests {
 
     #[test]
     fn music_channel_tracks_the_current_track_name() {
-        let mut e = silent();
+        let mut e = AudioEngine::new_silent();
         assert_eq!(e.current_music(), None);
         e.play_music("overworld");
         assert_eq!(e.current_music(), Some("overworld"));
@@ -348,7 +358,7 @@ mod tests {
     fn replaying_the_same_track_does_not_restart_it() {
         // This is what lets a game call `play_music(track_for_current_level())`
         // unconditionally every frame without stuttering.
-        let mut e = silent();
+        let mut e = AudioEngine::new_silent();
         e.play_music("overworld");
         assert!(e.is_music_playing());
         e.play_music("overworld");
@@ -358,7 +368,7 @@ mod tests {
 
     #[test]
     fn stop_all_clears_the_music_channel() {
-        let mut e = silent();
+        let mut e = AudioEngine::new_silent();
         e.play_music("castle");
         e.stop_all();
         assert_eq!(e.current_music(), None);
@@ -367,7 +377,7 @@ mod tests {
 
     #[test]
     fn loading_registers_sounds_by_name() {
-        let mut e = silent();
+        let mut e = AudioEngine::new_silent();
         let bundle = vibe_asset::AssetBundle {
             files: HashMap::from([("sfx/jump.ogg".to_string(), vec![1, 2, 3])]),
         };
@@ -379,7 +389,7 @@ mod tests {
 
     #[test]
     fn loading_a_missing_bundle_entry_is_an_error_not_a_panic() {
-        let mut e = silent();
+        let mut e = AudioEngine::new_silent();
         let bundle = vibe_asset::AssetBundle {
             files: HashMap::new(),
         };

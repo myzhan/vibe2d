@@ -1,11 +1,7 @@
 name: CI
 
-# Keep this pipeline fast: only unit tests + lint gates.
-# VDP integration tests (marked `#[ignore]`) spawn real game windows and
-# need a GPU/display server, which GitHub-hosted runners can't provide
-# reliably. Those are expected to run locally via:
-#   cargo test -p <game> -- --ignored --test-threads=1
-# (See AGENTS.md → "测试与验证" for the full policy.)
+# Keep subprocess tests out of the unit-test matrix. The headless job
+# exercises selected VDP tests using software Vulkan on Linux.
 
 on:
   push:
@@ -63,6 +59,46 @@ jobs:
         # we don't commit Cargo.lock. CI therefore resolves deps fresh on
         # every run, which is the intended behavior for libraries.
         run: cargo test --workspace --lib --bins --tests
+
+  vdp-integration:
+    name: Headless VDP integration (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      WGPU_BACKEND: vulkan
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install ALSA headers and software Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libvulkan1 mesa-vulkan-drivers
+      - name: Run headless UI and offscreen screenshot tests
+        env:
+          VIBE_TEST_CHILD_LOG_DIR: ${{ runner.temp }}/vibe-child-logs
+        run: |
+          unset DISPLAY WAYLAND_DISPLAY
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/vibe-xdg"
+          install -d -m 0700 "$XDG_RUNTIME_DIR"
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -f "${icds[0]}"
+          export VK_DRIVER_FILES="${icds[0]}"
+          cargo build -p ui-demo -p shader-demo
+          cargo test -p ui-demo --test vdp_ui -- --ignored --test-threads=1
+          cargo test -p shader-demo --test vdp_shader shader_demo_renders_custom_plasma_shader -- --ignored --exact --test-threads=1
+      - name: Upload child logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: headless-vdp-logs
+          path: ${{ runner.temp }}/vibe-child-logs/*.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   # ── Format check ──────────────────────────────────────────────
   fmt:

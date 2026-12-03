@@ -7,6 +7,8 @@ use vibe_render::TextureId;
 
 use crate::{Color, Screen};
 
+pub mod tiled;
+
 /// One tile, backed by a full texture or a normalized atlas region.
 #[derive(Clone, Copy, Debug)]
 pub struct Tile {

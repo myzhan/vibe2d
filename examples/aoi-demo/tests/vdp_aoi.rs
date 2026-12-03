@@ -31,7 +31,7 @@ const CIRCLE_RADIUS: f64 = 28.0;
 const POINT_RADIUS: f64 = 2.5;
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real aoi-demo game window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn aoi_stats_reports_full_scatter() {
     let mut h = GameHarness::launch(GAME_PACKAGE, VDP_PORT)
         .await
@@ -59,7 +59,7 @@ async fn aoi_stats_reports_full_scatter() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real aoi-demo game window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn aoi_query_aabb_returns_all_points_for_full_world_query() {
     let mut h = GameHarness::launch(GAME_PACKAGE, VDP_PORT)
         .await
@@ -91,7 +91,7 @@ async fn aoi_query_aabb_returns_all_points_for_full_world_query() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real aoi-demo game window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn observer_lights_up_a_dense_region_when_circle_teleports_in() {
     let mut h = GameHarness::launch(GAME_PACKAGE, VDP_PORT)
         .await
@@ -195,7 +195,7 @@ async fn observer_lights_up_a_dense_region_when_circle_teleports_in() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real aoi-demo game window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn observer_filter_excludes_square_dots() {
     // Direct test of the type filter: park a circle on top of a known
     // *square* dot and assert it does NOT light up. Without the
@@ -282,7 +282,7 @@ async fn observer_filter_excludes_square_dots() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real aoi-demo game window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn raycast_finds_a_known_point() {
     let mut h = GameHarness::launch(GAME_PACKAGE, VDP_PORT)
         .await
@@ -336,7 +336,7 @@ async fn raycast_finds_a_known_point() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real aoi-demo game window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn aoi_unknown_method_returns_error() {
     let mut h = GameHarness::launch(GAME_PACKAGE, VDP_PORT)
         .await

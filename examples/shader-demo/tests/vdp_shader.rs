@@ -1,6 +1,6 @@
 //! VDP end-to-end integration tests for the shader demo.
 //!
-//! These spawn a real `shader-demo` window and prove the custom fragment-shader
+//! These run `shader-demo` headless or with a window and prove the custom fragment-shader
 //! pipeline actually renders — not just that it compiles. The signal we assert
 //! on is the *plasma* background: it is a full-screen field of saturated,
 //! time-varying colour. The built-in pipeline (textured sprite * vertex colour)
@@ -17,7 +17,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use vibe_test::GameHarness;
+use vibe_test::{GameHarness, LaunchOptions};
 
 const GAME_PACKAGE: &str = "shader-demo";
 // Matches `examples/shader-demo/game.yaml` -> debug.vdp.port.
@@ -92,11 +92,15 @@ fn color_stats(path: &Path) -> (f32, f32) {
 /// render frame has actually written the buffer — so a custom-shader frame is
 /// guaranteed to have been submitted by the time we decode the PNG.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real shader-demo window; run with --ignored"]
+#[ignore = "requires a wgpu adapter for offscreen PNG capture"]
 async fn shader_demo_renders_custom_plasma_shader() {
     let mut h = GameHarness::launch(GAME_PACKAGE, VDP_PORT)
         .await
         .expect("launch shader-demo");
+    assert_eq!(h.engine_info().await.unwrap()["headless"], true);
+    h.call_ok("engine.setRendering", json!({"enabled": false}))
+        .await
+        .unwrap();
 
     let path = capture_screenshot(&mut h).await;
     let (non_black, chromatic) = color_stats(&path);
@@ -136,9 +140,10 @@ async fn shader_demo_renders_custom_plasma_shader() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "spawns a real shader-demo window; run with --ignored"]
 async fn shader_demo_pipeline_switching_is_stable() {
-    let mut h = GameHarness::launch(GAME_PACKAGE, VDP_PORT)
+    let mut h = GameHarness::launch_with(LaunchOptions::new(GAME_PACKAGE, VDP_PORT).with_window())
         .await
         .expect("launch shader-demo");
+    assert_eq!(h.engine_info().await.unwrap()["headless"], false);
 
     let before = h.frame_count().await.unwrap();
     // ~2.2s at 60Hz ≈ 130 frames; assert a conservative floor so a slow/locked

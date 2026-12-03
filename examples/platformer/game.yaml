@@ -12,6 +12,10 @@ virtual_resolution:
   width: 320
   height: 192
 
+assets:
+  textures:
+    relay_tiles: assets/relay-tiles.png
+
 input:
   actions:
     left:

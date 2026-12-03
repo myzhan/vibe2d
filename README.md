@@ -14,11 +14,12 @@
 - **手柄支持** — 按键 / 摇杆（径向死区）/ 模拟扳机 / 连接断开 / 震动，支持多手柄与本地多人。一个 action 可同时绑定键盘、十字键和摇杆方向。桌面与 Web 通用（Web 无震动）。
 - **即时模式 UI** — 支持 Label、Button、Panel、TextInput、ScrollList 和锚点布局。菜单可用鼠标、键盘、手柄和 VDP 操控。
 - **精灵动画与后处理** — 支持命名动画片段、Aseprite 图集导入，以及可用自定义 shader 合成的离屏渲染目标。
-- **Tilemap 与运动学碰撞** — 按相机范围绘制多层地图，支持 AABB 碰撞和单向平台。
+- **Tilemap 与运动学碰撞** — 导入 Tiled JSON，按相机范围绘制多层地图，支持 AABB 碰撞和单向平台。
 - **音频引擎** — 基于 rodio 的音效播放，WAV 格式，即发即忘模式。
 - **Vibe Debug Protocol (VDP)** — WebSocket + JSON-RPC 2.0 服务，支持运行时状态检查、状态修改、输入模拟（键盘/鼠标）、暂停/步进调试、截图。可通过 `--no-default-features` 在编译时完全剥离。
 - **CLI 工具** — `vibe inspect`、`vibe rpc`、`vibe screenshot`，从终端与运行中的游戏交互。
 - **场景回归** — `vibe scenario run` 按帧发送输入、检查游戏状态，并在断言失败时保存截图。
+- **Headless 测试** — VDP 测试默认无窗口、静音运行，截图按需离屏渲染。
 - **纯 CLI 工作流** — 无 GUI 编辑器。代码、配置、运行、调试，全在命令行完成。
 
 ## 截图

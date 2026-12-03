@@ -120,7 +120,8 @@ pub struct DrawCommand {
 pub struct Renderer {
     pub device: Arc<wgpu::Device>,
     pub queue: Arc<wgpu::Queue>,
-    pub surface: wgpu::Surface<'static>,
+    /// Presentable surface, available for windowed and browser renderers.
+    pub surface: Option<wgpu::Surface<'static>>,
     pub surface_config: wgpu::SurfaceConfiguration,
     pub pipeline: wgpu::RenderPipeline,
     target_pipeline: wgpu::RenderPipeline,
@@ -177,6 +178,45 @@ impl Renderer {
         device: wgpu::Device,
         queue: wgpu::Queue,
         surface: wgpu::Surface<'static>,
+        surface_config: wgpu::SurfaceConfiguration,
+        virtual_width: f32,
+        virtual_height: f32,
+    ) -> Self {
+        Self::new_with_surface(
+            device,
+            queue,
+            Some(surface),
+            surface_config,
+            virtual_width,
+            virtual_height,
+        )
+    }
+
+    /// Create a renderer for asset uploads and on-demand offscreen PNG capture.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn new_headless(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        virtual_width: f32,
+        virtual_height: f32,
+    ) -> Self {
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            width: virtual_width as u32,
+            height: virtual_height as u32,
+            present_mode: wgpu::PresentMode::Fifo,
+            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            view_formats: Vec::new(),
+            desired_maximum_frame_latency: 2,
+        };
+        Self::new_with_surface(device, queue, None, config, virtual_width, virtual_height)
+    }
+
+    fn new_with_surface(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        surface: Option<wgpu::Surface<'static>>,
         surface_config: wgpu::SurfaceConfiguration,
         virtual_width: f32,
         virtual_height: f32,
@@ -398,7 +438,9 @@ impl Renderer {
         if width > 0 && height > 0 {
             self.surface_config.width = width;
             self.surface_config.height = height;
-            self.surface.configure(&self.device, &self.surface_config);
+            if let Some(surface) = &self.surface {
+                surface.configure(&self.device, &self.surface_config);
+            }
         }
     }
 
@@ -624,7 +666,7 @@ impl Renderer {
         self.pending_screenshot = Some(path.into());
     }
 
-    /// Render all queued draw commands and present to screen.
+    /// Render queued commands to a surface or capture an offscreen screenshot.
     pub fn render(&mut self, clear_color: [f32; 4], textures: &[&Texture]) -> Result<()> {
         zone!("gpu_submit");
         let result = self.present_frame(clear_color, textures);
@@ -637,28 +679,31 @@ impl Renderer {
     }
 
     fn present_frame(&mut self, clear_color: [f32; 4], textures: &[&Texture]) -> Result<()> {
-        let output = self.surface.get_current_texture()?;
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        self.prepare_frame(textures);
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("render_encoder"),
-            });
-        self.encode_frame(
-            &mut encoder,
-            &view,
-            [self.surface_config.width, self.surface_config.height],
-            clear_color,
-            textures,
-        );
-        self.queue.submit(std::iter::once(encoder.finish()));
-        output.present();
+        if let Some(surface) = &self.surface {
+            let output = surface.get_current_texture()?;
+            let view = output
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            self.prepare_frame(textures);
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("render_encoder"),
+                });
+            self.encode_frame(
+                &mut encoder,
+                &view,
+                [self.surface_config.width, self.surface_config.height],
+                clear_color,
+                textures,
+            );
+            self.queue.submit(std::iter::once(encoder.finish()));
+            output.present();
+        }
 
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(screenshot_path) = self.pending_screenshot.take() {
+            self.prepare_frame(textures);
             self.capture_screenshot(clear_color, textures, &screenshot_path);
         }
         Ok(())

@@ -602,14 +602,14 @@ self.ui_has_keyboard = output.consumed_keyboard;
 
 | 方法 | 参数 | 说明 |
 |------|------|------|
-| `engine.info` | — | 引擎版本 + 虚拟分辨率 |
+| `engine.info` | — | 引擎版本、虚拟分辨率与 `headless` 模式 |
 | `engine.pause` | — | 暂停游戏循环（渲染仍继续） |
 | `engine.resume` | — | 恢复游戏循环 |
 | `engine.step` | `{"frames": N}` | 暂停时步进 N 帧（固定 dt=1/60） |
 | `engine.getTime` | — | 帧计数 + 累计时间 + 暂停状态 |
 | `engine.simulateInput` | 见下方 | 注入键盘/鼠标输入 |
 | `engine.simulateInputBatch` | `{"inputs": [...]}` | 批量注入多个输入 |
-| `engine.setRendering` | `{"enabled": bool}` | 启用/禁用渲染（用于无头步进） |
+| `engine.setRendering` | `{"enabled": bool}` | 控制持续渲染。Headless 始终按需离屏截图 |
 | `game.inspect` | — | 完整游戏状态 JSON |
 | `game.screenshot` | `{"path": "..."}` | 截图保存为 PNG |
 | `ui.listWidgets` | — | 列出 UI 组件的位置与状态，按钮的 `properties.focused` 表示菜单焦点 |
@@ -650,6 +650,7 @@ vibe scenario run examples/flappy-bird/tests/flap-and-score.yaml # 按帧回归�
 ```
 
 场景文件结构见 [VDP 场景回归](vdp.md#vibe-scenario-run)。
+用 `--window` 上屏运行场景。日常 VDP 集成测试默认在无窗口模式下执行。
 
 ### Python 示例
 
@@ -849,6 +850,27 @@ assert_eq!(motion.body.min().y, 84.0);
 `move_body` 先扫掠 X 再扫掠 Y，接触后保留另一轴的移动。`Solid` 在四个方向阻挡，`OneWay` 只接住从上方下落的物体。接触标志表示这次位移所遇到的障碍，零位移返回无接触。生成角色时应避开实心障碍物。
 
 运行 `cargo run -p platformer` 体验 Relay Run。方向键或 A/D 移动，Space 跳跃，R 重开。手柄也支持左摇杆、十字键与 South 跳跃。
+
+### 导入 Tiled JSON
+
+`vibe2d::tilemap::tiled::import` 接受地图 JSON，并通过两个回调读取外部
+`.tsj` 和解析已加载的图集纹理。纹理回调收到可选的外部 tileset 路径和
+tileset 里原样写入的图片路径。图片路径相对于声明它的文件。
+可在 `game.yaml` 注册图集，用 `include_bytes!` 打包地图和 tileset，
+桌面与 Web 可以使用同一份关卡数据。
+
+返回值包含用于绘制的 `tiles`、点和矩形 `objects`，以及瓦片生成的
+`collisions`。对象保留名称、类和自定义属性，游戏决定如何处理
+`spawn`、`goal` 等类。为 tileset 的瓦片设置字符串属性
+`collision = solid` 或 `collision = one_way`，就会在可见图层上的每个对应格子
+生成全格碰撞矩形。游戏可以将这些矩形注册到 `CollisionWorld`。
+隐藏的瓦片层会从绘制和碰撞中跳过。对象层的标记仍可读取。
+
+首版支持有限正交地图、JSON 整数数组、内嵌或外部图集 tileset、
+与地图同尺寸的静态瓦片、水平和垂直翻转。顶层瓦片层从地图原点开始。
+Group、无限地图、压缩数据、斜向翻转、图层视差和染色会返回导入错误。
+在 Tiled 打开 [Relay Run 地图](../examples/platformer/assets/relay-run.tmj) 即可编辑示例关卡。
+[Tiled JSON 格式](https://doc.mapeditor.org/en/stable/reference/json-map-format/)
 
 ### VDP 方法
 

@@ -23,7 +23,7 @@ vibe2d/
 │   │       ├── game.rs         # Game trait 定义
 │   │       ├── context.rs      # Context 结构体（assets、audio、ui_state）
 │   │       ├── screen.rs       # Screen 结构体（draw_sprite、draw_text 等）
-│   │       ├── tilemap.rs      # 分层地图与视口裁剪绘制
+│   │       ├── tilemap.rs      # 分层地图与视口裁剪绘制，tilemap/tiled.rs 导入 Tiled JSON
 │   │       └── config.rs       # GameConfig，从 game.yaml 解析
 │   ├── vibe_render/            # 基于 wgpu 的 sprite batch 渲染器 + 字体 atlas
 │   │   └── src/
@@ -35,7 +35,8 @@ vibe2d/
 │   │       └── sprite.wgsl     # 内置管线只剩的默认片段函数 fs_main
 │   ├── vibe_platform/          # 平台抽象层（winit + wgpu 桌面端）
 │   │   └── src/
-│   │       └── gamepad.rs      # gilrs → vibe_input 翻译 + 震动播放（`gamepad` feature）
+│   │       ├── gamepad.rs      # gilrs → vibe_input 翻译 + 震动播放（`gamepad` feature）
+│   │       └── headless.rs     # 无窗口循环与按需离屏截图
 │   ├── vibe_input/             # InputState + action 映射（键盘 + 鼠标 + 手柄）
 │   ├── vibe_asset/             # AssetManager（纹理、字体，名称→ID 查找）
 │   │   └── src/aseprite.rs     # 用 serde_json 将图集元数据导入动画片段
@@ -475,6 +476,11 @@ Vibe2D 分两层：
 4. 运行：`cargo test -p <game> -- --ignored --test-threads=1`（必须串行，因为 harness 占用固定 VDP 端口）。
 
 参考样例见 `examples/ui/tests/vdp_ui.rs`。
+
+GameHarness 默认无窗口运行，截图按需离屏渲染。确实需要上屏的测试用
+`LaunchOptions::with_window()`。两种模式都需要 wgpu adapter，headless 可以用软件后端。
+设置 `VIBE_TEST_CHILD_LOG_DIR` 可将每个子进程的输出保存为独立日志。
+Linux CI 在 lavapipe 上跑 headless UI 和截图测试，失败时上传日志。
 
 **注意事项**：
 - `vibe_test` 是 **dev-dependency** —— `cargo build --release` **不会**把它编译进发布产物。

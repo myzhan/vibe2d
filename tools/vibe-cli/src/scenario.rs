@@ -126,7 +126,7 @@ fn valid_pointer(pointer: &str) -> bool {
             .all(|token| token.starts_with(['0', '1']))
 }
 
-pub(crate) async fn run(file: &Path, artifacts_dir: &Path) -> Result<()> {
+pub(crate) async fn run(file: &Path, artifacts_dir: &Path, window: bool) -> Result<()> {
     let scenario: Scenario = serde_yaml::from_str(
         &std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?,
     )
@@ -138,6 +138,9 @@ pub(crate) async fn run(file: &Path, artifacts_dir: &Path) -> Result<()> {
     let mut options = LaunchOptions::new(&scenario.package, scenario.port).with_features(&features);
     if scenario.no_default_features {
         options = options.without_default_features();
+    }
+    if window {
+        options = options.with_window();
     }
     let mut game = GameHarness::launch_with(options).await?;
     game.pause().await?;

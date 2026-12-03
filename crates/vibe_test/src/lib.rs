@@ -16,7 +16,7 @@
 //! use vibe_test::GameHarness;
 //!
 //! #[tokio::test(flavor = "multi_thread")]
-//! #[ignore = "spawns a real game window"]
+//! #[ignore = "starts a headless game and requires a wgpu adapter"]
 //! async fn mytest() {
 //!     let mut h = GameHarness::launch("my-game", 9229).await.unwrap();
 //!     h.pause().await.unwrap();
@@ -35,7 +35,7 @@
 #![cfg(feature = "vdp")]
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -418,6 +418,8 @@ pub struct LaunchOptions<'a> {
     pub no_default_features: bool,
     /// Features to enable explicitly (`--features a,b`).
     pub features: &'a [&'a str],
+    /// Create a visible desktop window for cases that test presentation.
+    pub window: bool,
 }
 
 impl<'a> LaunchOptions<'a> {
@@ -429,6 +431,7 @@ impl<'a> LaunchOptions<'a> {
             target_dir: None,
             no_default_features: false,
             features: &[],
+            window: false,
         }
     }
 
@@ -448,12 +451,20 @@ impl<'a> LaunchOptions<'a> {
         self.features = features;
         self
     }
+
+    /// Opt in to a visible window. Screenshots also work in the default
+    /// headless mode.
+    pub fn with_window(mut self) -> Self {
+        self.window = true;
+        self
+    }
 }
 
 impl GameHarness {
     /// Launch a workspace package with default options and connect to its
     /// VDP port. The game is invoked via `cargo run -p <package>` so its
-    /// compiled artifacts are reused from the workspace target cache.
+    /// compiled artifacts are reused from the workspace target cache. It runs
+    /// without a window by default, with on-demand screenshots.
     pub async fn launch(package: &str, port: u16) -> Result<Self> {
         Self::launch_with(LaunchOptions::new(package, port)).await
     }
@@ -466,9 +477,11 @@ impl GameHarness {
         }
         let mut cmd = Command::new(env!("CARGO"));
         cmd.args(["run", "--quiet", "-p", opts.package])
-            .env("RUST_LOG", "warn")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .env("VIBE2D_HEADLESS", if opts.window { "0" } else { "1" });
+        let log_dir = std::env::var_os("VIBE_TEST_CHILD_LOG_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from);
+        let child_log = configure_child_log(&mut cmd, opts.package, log_dir.as_deref())?;
         if opts.no_default_features {
             cmd.arg("--no-default-features");
         }
@@ -483,14 +496,21 @@ impl GameHarness {
             .spawn()
             .with_context(|| format!("failed to spawn `{}`", opts.package))?;
         let mut child = RunningGame(child);
+        if let Some(path) = &child_log {
+            eprintln!("{} child log: {}", opts.package, path.display());
+        }
 
         let client = wait_for_vdp(addr, opts.ready_timeout, &mut child.0)
             .await
             .with_context(|| {
-                format!(
+                let startup = format!(
                     "`{}` did not become VDP-ready on port {} within {:?}",
                     opts.package, opts.port, opts.ready_timeout
-                )
+                );
+                match &child_log {
+                    Some(path) => format!("{startup}. Child log: {}", path.display()),
+                    None => startup,
+                }
             })?;
 
         Ok(Self {
@@ -499,6 +519,45 @@ impl GameHarness {
             port: opts.port,
         })
     }
+}
+
+fn configure_child_log(
+    command: &mut Command,
+    package: &str,
+    directory: Option<&Path>,
+) -> Result<Option<PathBuf>> {
+    let Some(directory) = directory else {
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        return Ok(None);
+    };
+    std::fs::create_dir_all(directory)
+        .with_context(|| format!("create child log directory {}", directory.display()))?;
+    static NEXT_LOG: AtomicU64 = AtomicU64::new(0);
+    let package: String = package
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let (path, log) = loop {
+        let sequence = NEXT_LOG.fetch_add(1, Ordering::Relaxed);
+        let path = directory.join(format!("{package}-{}-{sequence}.log", std::process::id()));
+        match std::fs::File::create_new(&path) {
+            Ok(log) => break (path, log),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("create child log {}", path.display()));
+            }
+        }
+    };
+    command
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log));
+    Ok(Some(path))
 }
 
 impl std::ops::Deref for GameHarness {

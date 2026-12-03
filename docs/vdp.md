@@ -107,7 +107,7 @@ debug:
 
 ### `engine.info`
 
-查询引擎版本和虚拟分辨率。
+查询引擎版本、虚拟分辨率和 headless 状态。
 
 **参数**: 无
 
@@ -118,7 +118,8 @@ debug:
   "engine": "vibe2d",
   "version": "0.1.0",
   "virtual_width": 512.0,
-  "virtual_height": 288.0
+  "virtual_height": 288.0,
+  "headless": false
 }
 ```
 
@@ -605,8 +606,9 @@ cargo run -p vibe-cli -- scenario run examples/flappy-bird/tests/flap-and-score.
 `package`、与 `game.yaml` 一致的空闲 VDP `port`、可选的
 `no_default_features` 和 `features`，以及按帧号递增的 `steps`。
 并行运行场景时，每个游戏需配置不同的端口。
-命令启动桌面游戏并暂停，通过可选的 `setup` RPC 设置初始状态。启动到暂停之间
+命令默认启动 headless 游戏并暂停，通过可选的 `setup` RPC 设置初始状态。启动到暂停之间
 游戏可能已更新数帧，受初始状态影响的场景应通过 setup 显式设置相关状态和随机种子。
+需要观察游戏窗口时传入 `--window`。
 
 相对帧从 1 开始，每帧先输入、再以 1/60 秒步进、最后执行断言。输入使用
 `engine.simulateInput` 的参数格式。需要在指定帧验证松开事件时，在对应帧显式安排
@@ -618,6 +620,31 @@ cargo run -p vibe-cli -- scenario run examples/flappy-bird/tests/flap-and-score.
 
 场景使用 `engine.stepAndInspect` 快进。这个调用运行 `Game::update`，
 组件交互依赖的 `Game::update_ui` 仍可通过普通 `engine.step` 测试。
+
+### Headless 测试
+
+`GameHarness::launch` 和默认的 `LaunchOptions` 启动无窗口的游戏进程。
+用例需要验证上屏行为时调用 `LaunchOptions::new(package, port).with_window()`。
+直接运行桌面游戏也可以设置 `VIBE2D_HEADLESS=1`。
+`engine.info` 的 `headless` 字段表示当前模式。
+
+Headless 循环以 60 Hz 驱动逻辑和 UI，按截图请求执行离屏绘制。
+测试输入通过 VDP 注入。Headless 使用无输出设备的音频后端，仍会注册声音资源。
+需要验证扬声器输出或音乐播放时序时，可以用上屏模式。
+初始化纹理、字体和离屏截图仍需可用的 wgpu adapter，
+可以使用硬件或软件后端。真实窗口用例也需要桌面显示会话。
+
+设置 `VIBE_TEST_CHILD_LOG_DIR` 可为每次游戏启动保留单独的日志文件，
+其中包含子进程的标准输出和错误输出。启动失败时，错误会附上日志路径。
+例如，在工作区运行下面的命令。
+
+```bash
+VIBE_TEST_CHILD_LOG_DIR="$PWD/target/vdp-child-logs" \
+  cargo test -p ui-demo --test vdp_ui -- --ignored --test-threads=1
+```
+
+Linux CI 通过 `WGPU_BACKEND=vulkan` 和 Mesa lavapipe 运行 UI 与离屏截图用例。
+失败时可在对应 Actions run 下载 `headless-vdp-logs` artifact。
 
 ### `vibe vdp-relay`
 

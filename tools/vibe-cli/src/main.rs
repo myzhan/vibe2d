@@ -70,6 +70,9 @@ enum ScenarioCommand {
         /// Directory for screenshots on assertion failure
         #[arg(long, default_value = "target/vibe-scenarios")]
         artifacts_dir: std::path::PathBuf,
+        /// Show a desktop window while running the scenario
+        #[arg(long)]
+        window: bool,
     },
 }
 
@@ -133,8 +136,9 @@ async fn main() -> Result<()> {
                 ScenarioCommand::Run {
                     file,
                     artifacts_dir,
+                    window,
                 },
-        } => scenario::run(&file, &artifacts_dir).await?,
+        } => scenario::run(&file, &artifacts_dir, window).await?,
         Commands::VdpRelay { port } => {
             vdp_relay::run(port).await?;
         }

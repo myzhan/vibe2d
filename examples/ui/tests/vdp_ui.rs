@@ -1,6 +1,6 @@
 //! VDP integration tests for the UI demo.
 //!
-//! These tests spawn a real `ui-demo` window and drive it via VDP using
+//! These tests start `ui-demo` in headless mode and drive it via VDP using
 //! the engine's [`vibe_test`] helper crate. They verify end-to-end game
 //! behaviour — button clicks updating state, text input submission
 //! appending to a list, scroll list behaviour, etc.
@@ -25,7 +25,7 @@ fn widget_by_id<'a>(widgets: &'a [serde_json::Value], id: &str) -> Option<&'a se
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real ui-demo game window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn menu_navigation_supports_keyboard_gamepad_and_text_focus() {
     let mut h = GameHarness::launch_with(
         LaunchOptions::new(GAME_PACKAGE, VDP_PORT)
@@ -99,7 +99,7 @@ async fn menu_navigation_supports_keyboard_gamepad_and_text_focus() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real ui-demo game window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn ui_demo_button_increments_click_count() {
     let mut h = GameHarness::launch(GAME_PACKAGE, VDP_PORT)
         .await
@@ -142,7 +142,7 @@ async fn ui_demo_button_increments_click_count() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real ui-demo game window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn ui_demo_text_input_submit_appends_message() {
     let mut h = GameHarness::launch(GAME_PACKAGE, VDP_PORT)
         .await
@@ -189,7 +189,7 @@ async fn ui_demo_text_input_submit_appends_message() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real ui-demo game window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn ui_demo_scroll_list_exposes_offset() {
     let mut h = GameHarness::launch(GAME_PACKAGE, VDP_PORT)
         .await
@@ -246,7 +246,7 @@ async fn ui_demo_scroll_list_exposes_offset() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "spawns a real ui-demo game window; run with --ignored"]
+#[ignore = "starts a headless game and requires a wgpu adapter"]
 async fn ui_demo_unknown_method_returns_error() {
     let mut h = GameHarness::launch(GAME_PACKAGE, VDP_PORT)
         .await

@@ -285,6 +285,10 @@ Surface 纹理不支持 COPY_SRC，因此使用离屏渲染：
 
 封装 winit 事件循环和窗口创建。
 
+桌面 `run_headless` 在独立的 60 Hz 循环里使用同一套 `PlatformCallbacks`。
+它创建无 surface 的 Renderer，让初始化和 UI 字形准备继续使用 GPU 资源。
+截图请求触发一次离屏绘制，直接写出虚拟分辨率 PNG。
+
 #### PlatformCallbacks trait
 
 平台层通过此 trait 回调游戏引擎：

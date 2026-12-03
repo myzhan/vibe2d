@@ -1,0 +1,16 @@
+{
+  "type": "tileset",
+  "version": "1.10",
+  "name": "Relay Tiles",
+  "image": "relay-tiles.png",
+  "imagewidth": 64,
+  "imageheight": 16,
+  "columns": 4,
+  "tilecount": 4,
+  "tilewidth": 16,
+  "tileheight": 16,
+  "tiles": [
+    {"id": 1, "properties": [{"name": "collision", "type": "string", "value": "solid"}]},
+    {"id": 3, "properties": [{"name": "collision", "type": "string", "value": "one_way"}]}
+  ]
+}

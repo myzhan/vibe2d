@@ -162,6 +162,7 @@ struct PendingStepInspect {
 /// Main entry point (desktop). Loads config from YAML and starts the game loop.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run<G: Game + 'static>(config_path: &str) {
+    let headless = std::env::var_os("VIBE2D_HEADLESS").is_some_and(|mode| mode == "1");
     // With `profiling`, compose a Tracy layer onto the fmt subscriber so
     // existing tracing events become Tracy messages (and spans become zones).
     #[cfg(feature = "profiling")]
@@ -238,7 +239,11 @@ pub fn run<G: Game + 'static>(config_path: &str) {
     let bridge = GameBridge::<G> {
         game: None,
         assets: vibe_asset::AssetManager::new(),
-        audio: vibe_audio::AudioEngine::new(),
+        audio: if headless {
+            vibe_audio::AudioEngine::new_silent()
+        } else {
+            vibe_audio::AudioEngine::new()
+        },
         ui_state: vibe_ui::UiState::new(),
         config,
         base_path: resolved_config_path
@@ -252,6 +257,8 @@ pub fn run<G: Game + 'static>(config_path: &str) {
         pending_rumble: Vec::new(),
         #[cfg(feature = "vdp")]
         vdp: vdp_channel,
+        #[cfg(feature = "vdp")]
+        headless,
         #[cfg(feature = "vdp")]
         paused: false,
         #[cfg(feature = "vdp")]
@@ -278,7 +285,12 @@ pub fn run<G: Game + 'static>(config_path: &str) {
         vdp_skip_render: false,
     };
 
-    vibe_platform::run_desktop(platform_config, bridge, input_state).expect("Game loop failed");
+    if headless {
+        vibe_platform::run_headless(platform_config, bridge, input_state)
+    } else {
+        vibe_platform::run_desktop(platform_config, bridge, input_state)
+    }
+    .expect("Game loop failed");
 }
 
 // ── Web entry point ─────────────────────────────────────────────────
@@ -365,6 +377,8 @@ pub async fn run_web<G: Game + 'static>(config_yaml_url: &str) {
         #[cfg(feature = "vdp")]
         vdp: vdp_channel,
         #[cfg(feature = "vdp")]
+        headless: false,
+        #[cfg(feature = "vdp")]
         paused: false,
         #[cfg(feature = "vdp")]
         step_frames: 0,
@@ -446,11 +460,15 @@ use std::path::PathBuf;
 /// into each font's atlas via the renderer.
 ///
 /// Called both at the end of `on_init` (so prep done in `Game::new` lands
-/// in time for the very first frame) and at the start of `on_render`
-/// (the normal per-frame path).
-fn flush_text_prep(ctx: &mut Context, renderer: &vibe_render::Renderer) {
-    for (font_name, text) in ctx.pending_text_prep.drain(..) {
-        if let Err(e) = ctx.assets.prepare_text(renderer, &font_name, &text) {
+/// in time for the very first frame), and during windowed rendering or each
+/// headless tick.
+fn flush_text_prep(
+    assets: &mut vibe_asset::AssetManager,
+    pending: &mut Vec<(String, String)>,
+    renderer: &vibe_render::Renderer,
+) {
+    for (font_name, text) in pending.drain(..) {
+        if let Err(e) = assets.prepare_text(renderer, &font_name, &text) {
             tracing::warn!("prepare_text(font={}) failed: {}", font_name, e);
         }
     }
@@ -458,6 +476,8 @@ fn flush_text_prep(ctx: &mut Context, renderer: &vibe_render::Renderer) {
 
 /// Bridges the user's Game implementation to the platform callbacks.
 struct GameBridge<G: Game> {
+    #[cfg(feature = "vdp")]
+    headless: bool,
     game: Option<G>,
     assets: vibe_asset::AssetManager,
     audio: vibe_audio::AudioEngine,
@@ -644,7 +664,7 @@ impl<G: Game> vibe_platform::PlatformCallbacks for GameBridge<G> {
         // Flush any text prep requested during Game::new immediately, since
         // the renderer is in scope right here. (Most games queue all their
         // text prep from `update`, but a few may pre-warm in `new`.)
-        flush_text_prep(&mut ctx, renderer);
+        flush_text_prep(&mut ctx.assets, &mut ctx.pending_text_prep, renderer);
 
         self.assets = ctx.assets;
         self.audio = ctx.audio;
@@ -832,7 +852,7 @@ impl<G: Game> vibe_platform::PlatformCallbacks for GameBridge<G> {
 
             // Flush any pending font glyph preparation **before** drawing,
             // so text laid out this frame finds its glyphs in the atlas.
-            flush_text_prep(&mut ctx, renderer);
+            flush_text_prep(&mut ctx.assets, &mut ctx.pending_text_prep, renderer);
 
             let mut screen = Screen::new(renderer, self.virtual_width, self.virtual_height);
             {
@@ -886,6 +906,13 @@ impl<G: Game> vibe_platform::PlatformCallbacks for GameBridge<G> {
                 let _ = sender.send(response);
             });
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_headless_frame(&mut self, renderer: &vibe_render::Renderer) -> bool {
+        // Text metrics remain available to UI layout on subsequent updates.
+        flush_text_prep(&mut self.assets, &mut self.pending_text_prep, renderer);
+        self.pending_screenshot.is_some()
     }
 
     fn clear_color(&self) -> [f32; 4] {
@@ -973,6 +1000,7 @@ impl<G: Game> GameBridge<G> {
                     "version": env!("CARGO_PKG_VERSION"),
                     "virtual_width": self.virtual_width,
                     "virtual_height": self.virtual_height,
+                    "headless": self.headless,
                 }),
             ),
 

@@ -19,6 +19,12 @@ pub trait PlatformCallbacks {
     fn on_render(&mut self, renderer: &mut Renderer);
     fn clear_color(&self) -> [f32; 4];
     fn get_textures(&self) -> Vec<&vibe_render::Texture>;
+    /// Prepare resources after a headless tick. Return true to draw an
+    /// offscreen frame, such as for a screenshot.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_headless_frame(&mut self, _renderer: &Renderer) -> bool {
+        false
+    }
     fn should_render(&self) -> bool {
         true
     }

@@ -1,52 +1,43 @@
+use anyhow::{Context as _, ensure};
 use vibe_physics::{Aabb, ColliderKind, CollisionWorld};
 use vibe2d::prelude::*;
+use vibe2d::tilemap::tiled::{self, TiledCollisionKind, TiledObject};
 
-const CELL: f32 = 16.0;
-const COLUMNS: usize = 60;
-const ROWS: usize = 12;
 const PLAYER_SIZE: Vec2 = Vec2::new(10.0, 12.0);
-const START: Vec2 = Vec2::new(42.0, 148.0);
-const GOAL_X: f32 = CELL * 57.0;
 
 struct RelayRun {
     map: TileMap,
     collision: CollisionWorld,
     body: Aabb,
+    spawn: Aabb,
+    goal: Vec2,
     vertical_speed: f32,
     grounded: bool,
     won: bool,
     white: TextureId,
 }
 
-fn paint(layer: &mut TileLayer, column: usize, row: usize, texture: TextureId, hex: u32) {
-    let tile = Tile {
-        tint: Color::from_hex(hex),
-        ..Tile::new(texture)
-    };
-    layer.set(column, row, Some(tile));
-}
-
-fn add_surface(
-    layer: &mut TileLayer,
-    collision: &mut CollisionWorld,
-    (column, row): (usize, usize),
-    kind: ColliderKind,
-    white: TextureId,
-) {
-    let tint = match kind {
-        ColliderKind::Solid => 0x29475d,
-        ColliderKind::OneWay => 0x326e62,
-    };
-    paint(layer, column, row, white, tint);
-    let min = Vec2::new(column as f32 * CELL, row as f32 * CELL);
-    collision.insert(Aabb::new(min, Vec2::splat(CELL)).unwrap(), kind);
+fn marker(objects: &[TiledObject], class: &str) -> anyhow::Result<Vec2> {
+    let mut markers = objects.iter().filter(|object| object.class() == class);
+    let marker = markers
+        .next()
+        .with_context(|| format!("missing {class} marker"))?;
+    ensure!(
+        marker.point && markers.next().is_none(),
+        "expected one {class} point marker"
+    );
+    Ok(Vec2::new(marker.x, marker.y))
 }
 
 impl RelayRun {
     fn reset(&mut self) {
-        self.body = Aabb::new(START, PLAYER_SIZE).unwrap();
+        self.body = self.spawn;
         self.vertical_speed = 0.0;
-        self.grounded = true;
+        self.grounded = self
+            .collision
+            .move_body(self.body, Vec2::Y * 0.01)
+            .contacts
+            .ground;
         self.won = false;
     }
 
@@ -61,58 +52,60 @@ impl Game for RelayRun {
         let white = ctx
             .assets
             .register_texture("platformer_white", renderer.create_white_pixel_texture());
-        let mut map = TileMap::new([COLUMNS, ROWS], [CELL, CELL]).unwrap();
-        let mut collision = CollisionWorld::new(Vec2::from_array(map.world_size()));
-        let sky = map.add_layer(-2).unwrap();
-        for column in (0..COLUMNS).step_by(3) {
-            paint(sky, column, (column * 7) % 5, white, 0x152b44);
-        }
-        let structures = map.add_layer(-1).unwrap();
-        for column in 0..COLUMNS {
-            if (15..18).contains(&column)
-                || (32..36).contains(&column)
-                || (46..49).contains(&column)
-            {
-                continue;
-            }
-            add_surface(
-                structures,
-                &mut collision,
-                (column, 10),
-                ColliderKind::Solid,
-                white,
-            );
-            paint(structures, column, 11, white, 0x1a3549);
-        }
-        for (row, columns) in [(6, 2..5), (8, 14..19), (8, 31..37), (8, 45..50)] {
-            for column in columns {
-                add_surface(
-                    structures,
-                    &mut collision,
-                    (column, row),
-                    ColliderKind::OneWay,
-                    white,
+        let tiled::TiledMap {
+            tiles: map,
+            objects,
+            collisions,
+        } = tiled::import(
+            include_bytes!("../assets/relay-run.tmj"),
+            |source| {
+                ensure!(
+                    source == "relay-tiles.tsj",
+                    "unexpected Relay Run tileset {source:?}"
                 );
-            }
+                Ok(include_bytes!("../assets/relay-tiles.tsj").to_vec())
+            },
+            |_, image| {
+                ensure!(
+                    image == "relay-tiles.png",
+                    "unexpected Relay Run atlas {image:?}"
+                );
+                let texture = ctx
+                    .assets
+                    .texture_id("relay_tiles")
+                    .context("missing relay_tiles texture")?;
+                let (width, height) = ctx.assets.texture_size(texture);
+                Ok((texture, [width, height]))
+            },
+        )
+        .expect("import Relay Run map");
+        let spawn = marker(&objects, "spawn").expect("read Relay Run spawn");
+        let spawn = Aabb::new(spawn, PLAYER_SIZE).expect("valid Relay Run spawn");
+        let goal = marker(&objects, "goal").expect("read Relay Run goal");
+        let mut collision = CollisionWorld::new(Vec2::from_array(map.world_size()));
+        for surface in collisions {
+            let [x, y, width, height] = surface.rect;
+            let bounds = Aabb::new(Vec2::new(x, y), Vec2::new(width, height))
+                .expect("valid Tiled collision cell");
+            let kind = match surface.kind {
+                TiledCollisionKind::Solid => ColliderKind::Solid,
+                TiledCollisionKind::OneWay => ColliderKind::OneWay,
+            };
+            collision.insert(bounds, kind);
         }
-        for (column, row) in [(24, 9), (25, 9), (25, 8), (41, 9), (42, 9)] {
-            add_surface(
-                structures,
-                &mut collision,
-                (column, row),
-                ColliderKind::Solid,
-                white,
-            );
-        }
-        Self {
+        let mut game = Self {
             map,
             collision,
-            body: Aabb::new(START, PLAYER_SIZE).unwrap(),
+            body: spawn,
+            spawn,
+            goal,
             vertical_speed: 0.0,
-            grounded: true,
+            grounded: false,
             won: false,
             white,
-        }
+        };
+        game.reset();
+        game
     }
 
     fn update(&mut self, _ctx: &mut Context, dt: f32, input: &InputState) {
@@ -139,10 +132,10 @@ impl Game for RelayRun {
         if self.grounded || motion.contacts.ceiling {
             self.vertical_speed = 0.0;
         }
-        if self.body.min().y > ROWS as f32 * CELL + 24.0 || self.body.min().x < -24.0 {
+        if self.body.min().y > self.map.world_size()[1] + 24.0 || self.body.min().x < -24.0 {
             self.reset();
         }
-        self.won = self.body.min().x >= GOAL_X && self.grounded;
+        self.won = self.body.min().x >= self.goal.x && self.grounded;
     }
 
     fn draw(&self, _ctx: &Context, screen: &mut Screen) {
@@ -151,8 +144,8 @@ impl Game for RelayRun {
         let player = self.body.min();
         let signal = if self.won { 0x9feaa2 } else { 0xfce59b };
         for (rect, color) in [
-            ([GOAL_X, 117.0, 3.0, 43.0], 0x83a3c8),
-            ([GOAL_X + 3.0, 117.0, 17.0, 11.0], signal),
+            ([self.goal.x, self.goal.y, 3.0, 43.0], 0x83a3c8),
+            ([self.goal.x + 3.0, self.goal.y, 17.0, 11.0], signal),
             ([player.x, player.y, PLAYER_SIZE.x, PLAYER_SIZE.y], 0xf3b478),
             ([player.x + 2.0, player.y + 2.0, 6.0, 4.0], 0x30496a),
         ] {
