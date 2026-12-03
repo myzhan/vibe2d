@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
@@ -40,11 +41,12 @@ async fn run_server(addr: SocketAddr, channel: VdpServerChannel) -> Result<()> {
     tracing::info!("VDP server listening on ws://{}", addr);
 
     // Accept one connection at a time (simple model for AI tool)
+    let mut next_request_id = 0;
     loop {
         let (stream, peer) = listener.accept().await?;
         tracing::info!("VDP client connected: {}", peer);
         channel.client_connected.store(true, Ordering::Relaxed);
-        if let Err(e) = handle_connection(stream, &channel).await {
+        if let Err(e) = handle_connection(stream, &channel, &mut next_request_id).await {
             tracing::warn!("VDP connection closed: {}", e);
         }
         channel.client_connected.store(false, Ordering::Relaxed);
@@ -52,7 +54,11 @@ async fn run_server(addr: SocketAddr, channel: VdpServerChannel) -> Result<()> {
     }
 }
 
-async fn handle_connection(stream: TcpStream, channel: &VdpServerChannel) -> Result<()> {
+async fn handle_connection(
+    stream: TcpStream,
+    channel: &VdpServerChannel,
+    next_request_id: &mut u64,
+) -> Result<()> {
     let ws_stream = tokio_tungstenite::accept_async(stream).await?;
     let (mut write, mut read) = ws_stream.split();
 
@@ -75,34 +81,10 @@ async fn handle_connection(stream: TcpStream, channel: &VdpServerChannel) -> Res
                     }
                 };
 
-                // Send request to game thread
-                let vdp_req = VdpRequest {
-                    id: rpc_req.id.clone(),
-                    method: rpc_req.method,
-                    params: rpc_req.params,
-                };
-
-                channel.sender.send(vdp_req)?;
-
-                // Wait for response from game thread (blocking with timeout)
-                match channel
-                    .receiver
-                    .recv_timeout(std::time::Duration::from_secs(5))
-                {
-                    Ok(response) => {
-                        let json = serde_json::to_string(&response)?;
-                        write.send(Message::Text(json.into())).await?;
-                    }
-                    Err(_) => {
-                        let error = VdpResponse::error(
-                            rpc_req.id,
-                            -32000,
-                            "Timeout waiting for game response",
-                        );
-                        let json = serde_json::to_string(&error)?;
-                        write.send(Message::Text(json.into())).await?;
-                    }
-                }
+                let response =
+                    forward_request(channel, rpc_req, next_request_id, Duration::from_secs(5))?;
+                let json = serde_json::to_string(&response)?;
+                write.send(Message::Text(json.into())).await?;
             }
             Message::Close(_) => break,
             _ => {}
@@ -110,4 +92,78 @@ async fn handle_connection(stream: TcpStream, channel: &VdpServerChannel) -> Res
     }
 
     Ok(())
+}
+
+fn forward_request(
+    channel: &VdpServerChannel,
+    request: JsonRpcRequest,
+    next_request_id: &mut u64,
+    timeout: Duration,
+) -> Result<VdpResponse> {
+    // Clients can reuse their JSON-RPC IDs after reconnecting. The game
+    // channel may still contain a reply to a request that timed out.
+    let game_id = serde_json::Value::from(*next_request_id);
+    *next_request_id = next_request_id.wrapping_add(1);
+    channel.sender.send(VdpRequest {
+        id: game_id.clone(),
+        method: request.method,
+        params: request.params,
+    })?;
+    let start = Instant::now();
+    while let Some(remaining) = timeout.checked_sub(start.elapsed()) {
+        let Ok(mut response) = channel.receiver.recv_timeout(remaining) else {
+            break;
+        };
+        if response.id == game_id {
+            response.id = request.id;
+            return Ok(response);
+        }
+    }
+    Ok(VdpResponse::error(
+        request.id,
+        -32000,
+        "Timeout waiting for game response",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn late_probe_reply_cannot_satisfy_a_reconnected_clients_probe() -> Result<()> {
+        let (game, server) = crate::create_channel();
+        let mut next_request_id = 0;
+        let probe = || JsonRpcRequest {
+            jsonrpc: None,
+            id: json!(1),
+            method: "engine.info".into(),
+            params: json!({}),
+        };
+        let timeout = forward_request(&server, probe(), &mut next_request_id, Duration::ZERO)?;
+        assert_eq!(timeout.id, json!(1));
+        assert!(timeout.error.is_some());
+
+        let first_request = game.receiver.recv()?;
+        game.sender
+            .send(VdpResponse::success(first_request.id, json!("late")))?;
+        let responder = std::thread::spawn(move || {
+            let request = game.receiver.recv()?;
+            game.sender
+                .send(VdpResponse::success(request.id, json!("ready")))?;
+            Ok::<_, anyhow::Error>(())
+        });
+
+        let reply = forward_request(
+            &server,
+            probe(),
+            &mut next_request_id,
+            Duration::from_secs(1),
+        )?;
+        responder.join().expect("game responder")?;
+        assert_eq!(reply.id, json!(1));
+        assert_eq!(reply.result, Some(json!("ready")));
+        Ok(())
+    }
 }
